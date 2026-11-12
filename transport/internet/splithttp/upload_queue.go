@@ -6,6 +6,7 @@ package splithttp
 import (
 	"container/heap"
 	"io"
+	"sync"
 	"sync/atomic"
 
 	"github.com/xtls/xray-core/common/errors"
@@ -16,6 +17,10 @@ type Packet struct {
 	Reader  *httpServerConn
 	Payload []byte
 	Seq     uint64
+
+	// pooled is the getPayloadBuffer buffer backing Payload (if any); it is
+	// returned to the pool once Payload has been fully consumed.
+	pooled []byte
 }
 
 type uploadQueue struct {
@@ -95,6 +100,9 @@ func (h *uploadQueue) Read(b []byte) (int, error) {
 				heap.Push(&h.heap, packet)
 			} else {
 				h.nextSeq = packet.Seq + 1
+				if packet.pooled != nil {
+					putPayloadBuffer(packet.pooled)
+				}
 			}
 
 			return n, nil
@@ -140,4 +148,44 @@ func (h *uploadHeap) Pop() any {
 	x := old[n-1]
 	*h = old[0 : n-1]
 	return x
+}
+
+// Payload buffers for packet-up POST bodies, pooled by power-of-two size
+// class so that a steady upload does not allocate (and later garbage
+// collect) one fresh buffer of up to scMaxEachPostBytes per request.
+const (
+	minPayloadClass = 12 // 4 KiB
+	maxPayloadClass = 23 // 8 MiB
+)
+
+var payloadPools [maxPayloadClass + 1]sync.Pool
+
+func payloadClass(n int) int {
+	c := minPayloadClass
+	for c <= maxPayloadClass && 1<<c < n {
+		c++
+	}
+	return c
+}
+
+func getPayloadBuffer(n int) []byte {
+	c := payloadClass(n)
+	if c > maxPayloadClass {
+		return make([]byte, n)
+	}
+	if p, ok := payloadPools[c].Get().(*[]byte); ok {
+		return (*p)[:n]
+	}
+	return make([]byte, n, 1<<c)
+}
+
+// putPayloadBuffer returns a buffer obtained from getPayloadBuffer; buffers
+// of any other capacity are left to the garbage collector.
+func putPayloadBuffer(b []byte) {
+	c := cap(b)
+	if c < 1<<minPayloadClass || c > 1<<maxPayloadClass || c&(c-1) != 0 {
+		return
+	}
+	b = b[:c]
+	payloadPools[payloadClass(c)].Put(&b)
 }

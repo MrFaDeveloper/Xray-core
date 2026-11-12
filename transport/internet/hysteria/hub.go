@@ -39,6 +39,9 @@ type httpHandler struct {
 
 	auth bool
 	user *protocol.MemoryUser
+
+	limiter  *userConnLimiter
+	limitKey string // user registered in limiter, "" if none
 }
 
 func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
@@ -68,6 +71,13 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 		if user != nil || ok {
 			h.auth = true
 			h.user = user
+			if user != nil && h.limiter != nil {
+				h.limitKey = user.Email
+				if h.limitKey == "" {
+					h.limitKey = auth
+				}
+				go evictConns(h.limiter.add(h.limitKey, h.conn))
+			}
 
 			conn := h.conn
 			quicParams := h.quicParams
@@ -152,6 +162,8 @@ type Listener struct {
 	pktConn  net.PacketConn
 	tr       *quic.Transport
 	listener *quic.Listener
+
+	limiter *userConnLimiter
 }
 
 func (l *Listener) handleClient(conn *quic.Conn) {
@@ -162,6 +174,7 @@ func (l *Listener) handleClient(conn *quic.Conn) {
 		quicParams:  l.quicParams,
 		addConn:     l.addConn,
 		conn:        conn,
+		limiter:     l.limiter,
 	}
 	h3s := http3.Server{
 		Handler:          handler,
@@ -169,6 +182,10 @@ func (l *Listener) handleClient(conn *quic.Conn) {
 	}
 	err := h3s.ServeQUICConn(conn)
 	_ = conn.CloseWithError(closeErrCodeOK, "")
+	handler.Lock()
+	key := handler.limitKey
+	handler.Unlock()
+	l.limiter.remove(key, conn)
 	errors.LogDebug(context.Background(), conn.RemoteAddr(), " ServeQUICConn exited with ", err)
 }
 
@@ -353,6 +370,8 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 		pktConn:  pktConn,
 		tr:       tr,
 		listener: listener,
+
+		limiter: newUserConnLimiter(maxConnsPerUser),
 	}
 
 	go l.keepAccepting()

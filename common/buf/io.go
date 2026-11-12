@@ -115,6 +115,14 @@ func NewReader(reader io.Reader) Reader {
 		return mr
 	}
 
+	// Connections that explicitly opt in to batched reads keep doing so even
+	// when wrapped for traffic accounting.
+	if statConn, ok := reader.(*stat.CounterConnection); ok {
+		if br, ok := statConn.Connection.(BatchReader); ok {
+			return &countingReader{Reader: br, counter: statConn.ReadCounter}
+		}
+	}
+
 	if isPacketReader(reader) {
 		return &PacketReader{
 			Reader: reader,
@@ -176,6 +184,11 @@ func NewWriter(writer io.Writer) Writer {
 	iConn := writer
 	if statConn, ok := writer.(*stat.CounterConnection); ok {
 		iConn = statConn.Connection
+		// Connections that explicitly opt in to batched writes keep receiving
+		// whole MultiBuffers even when wrapped for traffic accounting.
+		if bw, ok := iConn.(BatchWriter); ok {
+			return &countingWriter{Writer: bw, counter: statConn.WriteCounter}
+		}
 	}
 
 	if isPacketWriter(iConn) {
@@ -193,4 +206,48 @@ func NewWriter(writer io.Writer) Writer {
 		Writer:  iConn,
 		counter: counter,
 	}
+}
+
+// BatchWriter is implemented by stream connections (such as XHTTP and Hysteria
+// streams) that can write a whole MultiBuffer with a single underlying write.
+// Without it, such connections fall back to one Write call per Buffer.
+type BatchWriter interface {
+	Writer
+	PrefersBatchWrites()
+}
+
+type countingWriter struct {
+	Writer
+	counter stats.Counter
+}
+
+func (w *countingWriter) WriteMultiBuffer(mb MultiBuffer) error {
+	n := int64(mb.Len())
+	err := w.Writer.WriteMultiBuffer(mb)
+	if w.counter != nil && err == nil {
+		w.counter.Add(n)
+	}
+	return err
+}
+
+// BatchReader is implemented by stream connections (such as XHTTP and Hysteria
+// streams) whose ReadMultiBuffer returns everything readable in one call, so
+// that the writer on the other side can forward it with a single (vectored)
+// write instead of one write per 8 KiB Buffer.
+type BatchReader interface {
+	Reader
+	PrefersBatchReads()
+}
+
+type countingReader struct {
+	Reader
+	counter stats.Counter
+}
+
+func (r *countingReader) ReadMultiBuffer() (MultiBuffer, error) {
+	mb, err := r.Reader.ReadMultiBuffer()
+	if r.counter != nil && !mb.IsEmpty() {
+		r.counter.Add(int64(mb.Len()))
+	}
+	return mb, err
 }
