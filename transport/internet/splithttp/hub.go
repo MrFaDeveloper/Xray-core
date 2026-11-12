@@ -23,6 +23,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/platform"
 	http_proto "github.com/xtls/xray-core/common/protocol/http"
 	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/transport/internet"
@@ -76,19 +77,15 @@ func (h *requestHandler) upsertSession(sessionId string) *httpSession {
 
 	h.sessions.Store(sessionId, s)
 
-	shouldReap := done.New()
-	go func() {
-		time.Sleep(30 * time.Second)
-		shouldReap.Close()
-	}()
-	go func() {
-		select {
-		case <-shouldReap.Wait():
+	// Reap the session if the client never opens the download request.
+	// A runtime timer instead of two parked goroutines per session keeps
+	// short-lived connections cheap.
+	time.AfterFunc(30*time.Second, func() {
+		if !s.isFullyConnected.Done() {
 			h.sessions.Delete(sessionId)
 			s.uploadQueue.Close()
-		case <-s.isFullyConnected.Wait():
 		}
-	}()
+	})
 
 	return s
 }
@@ -293,8 +290,11 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 				return
 			}
 			if request.ContentLength > 0 {
-				bodyPayload = make([]byte, request.ContentLength)
+				bodyPayload = getPayloadBuffer(int(request.ContentLength))
 				_, readErr = io.ReadFull(request.Body, bodyPayload)
+				if readErr != nil {
+					putPayloadBuffer(bodyPayload)
+				}
 			} else {
 				bodyPayload, readErr = buf.ReadAllToBytes(io.LimitReader(request.Body, int64(scMaxEachPostBytes)+1))
 			}
@@ -314,7 +314,21 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		case PlacementBody:
 			payload = bodyPayload
 		case PlacementAuto:
-			payload = slices.Concat(headerPayload, cookiePayload, bodyPayload)
+			switch {
+			case len(headerPayload) == 0 && len(cookiePayload) == 0:
+				payload = bodyPayload // common case: no copy
+			case len(cookiePayload) == 0 && len(bodyPayload) == 0:
+				payload = headerPayload
+			case len(headerPayload) == 0 && len(bodyPayload) == 0:
+				payload = cookiePayload
+			default:
+				payload = slices.Concat(headerPayload, cookiePayload, bodyPayload)
+				putPayloadBuffer(bodyPayload)
+			}
+		}
+		var pooled []byte
+		if len(bodyPayload) > 0 && len(payload) > 0 && &payload[0] == &bodyPayload[0] {
+			pooled = bodyPayload
 		}
 
 		if len(payload) > scMaxEachPostBytes {
@@ -333,6 +347,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		err = currentSession.uploadQueue.Push(Packet{
 			Payload: payload,
 			Seq:     seq,
+			pooled:  pooled,
 		})
 		if err != nil {
 			errors.LogInfoInner(context.Background(), err, "failed to upload (PushPayload)")
@@ -423,6 +438,27 @@ func (c *httpServerConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// WriteMultiBuffer coalesces mb into as few response writes as possible and
+// flushes once. With HTTP/2 every ResponseWriter.Write is a synchronous
+// handoff to the connection's serve goroutine, so batching removes most of the
+// per-buffer scheduling overhead on the download path.
+func (c *httpServerConn) WriteMultiBuffer(mb buf.MultiBuffer) error {
+	c.Lock()
+	defer c.Unlock()
+	if c.Done() {
+		buf.ReleaseMulti(mb)
+		return io.ErrClosedPipe
+	}
+	err := buf.WriteCoalesced(mb, func(b []byte) error {
+		_, err := c.ResponseWriter.Write(b)
+		return err
+	})
+	if err == nil {
+		c.ResponseWriter.(http.Flusher).Flush()
+	}
+	return err
+}
+
 func (c *httpServerConn) Close() error {
 	c.Lock()
 	defer c.Unlock()
@@ -490,6 +526,13 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 			MaxIdleTimeout:                 time.Duration(quicParams.MaxIdleTimeout) * time.Second,
 			MaxIncomingStreams:             quicParams.MaxIncomingStreams,
 			DisablePathMTUDiscovery:        quicParams.DisablePathMtuDiscovery || (runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin"),
+		}
+		if quicParams.MaxIncomingStreams == 0 {
+			// quic-go's default of 100 concurrent streams is easily
+			// exhausted by packet-up (one stream per in-flight POST plus
+			// the GET of every multiplexed session) and makes new
+			// sessions queue for stream credit (~1 s p99 under churn).
+			quicConfig.MaxIncomingStreams = 1024
 		}
 
 		var k *quic.StatelessResetKey
@@ -562,6 +605,7 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 			ReadHeaderTimeout: time.Second * 4,
 			MaxHeaderBytes:    l.config.GetNormalizedServerMaxHeaderBytes(),
 			Protocols:         protocols,
+			HTTP2:             h2ServerConfig(),
 		}
 		go func() {
 			if err := l.server.Serve(l.listener); err != nil {
@@ -592,6 +636,22 @@ func (ln *Listener) Close() error {
 		return ln.listener.Close()
 	}
 	return errors.New("listener does not have an HTTP/3 server or a net.listener")
+}
+
+// Go's HTTP/2 server advertises a 1 MiB receive window per stream and per
+// connection, which caps XHTTP uploads at ~130 Mbit/s on a 60 ms path no
+// matter how fast the link is. Windows only bound how much unread upload
+// data may be in flight; buffers grow with actual traffic.
+var (
+	h2StreamWindow = platform.NewEnvFlag("xray.xhttp.h2.streamwindow").GetValueAsInt(8 << 20)
+	h2ConnWindow   = platform.NewEnvFlag("xray.xhttp.h2.connwindow").GetValueAsInt(16 << 20)
+)
+
+func h2ServerConfig() *http.HTTP2Config {
+	return &http.HTTP2Config{
+		MaxReceiveBufferPerStream:     h2StreamWindow,
+		MaxReceiveBufferPerConnection: max(h2ConnWindow, h2StreamWindow),
+	}
 }
 
 func getTLSConfig(streamSettings *internet.MemoryStreamConfig) *gotls.Config {

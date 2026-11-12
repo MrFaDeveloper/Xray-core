@@ -9,6 +9,7 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/quicvarint"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
@@ -22,6 +23,8 @@ type interConn struct {
 
 	client bool
 	user   *protocol.MemoryUser
+
+	readState buf.BatchReadState
 }
 
 func (c *interConn) User() *protocol.MemoryUser {
@@ -43,6 +46,25 @@ func (c *interConn) Write(b []byte) (int, error) {
 
 	return c.stream.Write(b)
 }
+
+// WriteMultiBuffer hands the whole MultiBuffer to the QUIC stream in as few
+// Write calls as possible, cutting stream-lock and send-loop wakeups.
+func (c *interConn) WriteMultiBuffer(mb buf.MultiBuffer) error {
+	return buf.WriteCoalesced(mb, func(b []byte) error {
+		_, err := c.Write(b)
+		return err
+	})
+}
+
+func (*interConn) PrefersBatchWrites() {}
+
+// ReadMultiBuffer reads adaptively: one 8 KiB Buffer while idle, up to
+// 64 KiB per call during bulk transfers.
+func (c *interConn) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	return c.readState.ReadMultiBuffer(c.stream)
+}
+
+func (*interConn) PrefersBatchReads() {}
 
 func (c *interConn) Close() error {
 	c.stream.CancelRead(0)

@@ -287,6 +287,10 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	input := link.Reader
 	output := link.Writer
 
+	limitKey := dialLimitKey(inbound)
+	if !pendingDials.acquire(limitKey) {
+		return errors.New("too many pending dials for ", limitKey, ", dropping request to ", destination)
+	}
 	var conn stat.Connection
 	var blockedDest *net.Destination
 	var blockedRule *FinalRule
@@ -344,6 +348,7 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 		conn = rawConn
 		return nil
 	})
+	pendingDials.release(limitKey)
 	if err != nil {
 		return errors.New("failed to open connection to ", destination).Base(err)
 	}

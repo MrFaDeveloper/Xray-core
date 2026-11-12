@@ -1,0 +1,110 @@
+package buf
+
+import (
+	"io"
+	"sync"
+)
+
+// MaxCoalesceSize bounds a single coalesced write produced by WriteCoalesced.
+const MaxCoalesceSize = 256 * 1024
+
+var coalescePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, MaxCoalesceSize)
+		return &b
+	},
+}
+
+// WriteCoalesced writes mb using as few calls to write as possible by copying
+// consecutive buffers into one contiguous scratch slice (up to MaxCoalesceSize
+// bytes per call). It releases mb. The byte stream is unchanged; only the
+// number of underlying writes (and flushes / goroutine handoffs behind them)
+// is reduced.
+func WriteCoalesced(mb MultiBuffer, write func([]byte) error) error {
+	defer ReleaseMulti(mb)
+	switch len(mb) {
+	case 0:
+		return nil
+	case 1:
+		if mb[0].IsEmpty() {
+			return nil
+		}
+		return write(mb[0].Bytes())
+	}
+	sp := coalescePool.Get().(*[]byte)
+	defer coalescePool.Put(sp)
+	scratch := *sp
+	n := 0
+	for _, b := range mb {
+		bs := b.Bytes()
+		for len(bs) > 0 {
+			if n == len(scratch) {
+				if err := write(scratch[:n]); err != nil {
+					return err
+				}
+				n = 0
+			}
+			c := copy(scratch[n:], bs)
+			n += c
+			bs = bs[c:]
+		}
+	}
+	if n > 0 {
+		return write(scratch[:n])
+	}
+	return nil
+}
+
+// MaxBatchReadSize bounds the data returned by a single ReadBatch call.
+const MaxBatchReadSize = 64 * 1024
+
+var batchReadPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, MaxBatchReadSize)
+		return &b
+	},
+}
+
+// ReadBatch performs a single Read of up to MaxBatchReadSize bytes and returns
+// the data split into pooled Buffers. Like Buffer.ReadFrom it never waits for
+// more data than one Read returns, so latency is unchanged; it only lets
+// stream readers hand downstream writers bigger batches.
+func ReadBatch(r io.Reader) (MultiBuffer, error) {
+	sp := batchReadPool.Get().(*[]byte)
+	n, err := r.Read(*sp)
+	var mb MultiBuffer
+	if n > 0 {
+		mb = MergeBytes(make(MultiBuffer, 0, (n+Size-1)/Size), (*sp)[:n])
+	}
+	batchReadPool.Put(sp)
+	return mb, err
+}
+
+// BatchReadState makes batched reads adaptive. While a connection is idle or
+// carries little data, it reads one 8 KiB Buffer at a time exactly like
+// SingleReader, so a reader blocked waiting for data pins only 8 KiB. Once a
+// read fills its buffer (a bulk transfer is in progress) it switches to
+// ReadBatch, and falls back as soon as a batch comes back small.
+// The zero value is ready to use; it must not be used concurrently.
+type BatchReadState struct {
+	bulk bool
+}
+
+// bulkThreshold is the batch size below which the reader leaves bulk mode.
+const bulkThreshold = 2 * Size
+
+func (s *BatchReadState) ReadMultiBuffer(r io.Reader) (MultiBuffer, error) {
+	if s.bulk {
+		mb, err := ReadBatch(r)
+		s.bulk = mb.Len() >= bulkThreshold
+		return mb, err
+	}
+	b := New()
+	_, err := b.ReadFrom(r)
+	if b.IsEmpty() {
+		b.Release()
+		return nil, err
+	}
+	s.bulk = b.IsFull()
+	return MultiBuffer{b}, err
+}
