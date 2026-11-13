@@ -6,6 +6,14 @@
 //
 //	XRAY_WL_STATE_DIR   directory for the journal and the policy (enables the feature)
 //	XRAY_WL_INBOUND_RE  inbound tags that are WL (default `_CDN_XHTTP$`)
+//	XRAY_WL_FREE_RULES  routing rule tags whose traffic is not charged
+//	                    (default `wl-ping,wl-monitor,wl-wifi-block`: reachability
+//	                    checks, monitor probes and blocked Wi-Fi traffic)
+//
+// The rule is known only after routing, while bytes are counted from the first
+// read, so a link's WL bytes are held by its Gate until routing decides: a free
+// rule drops them, any other outcome (including a failed or missing route)
+// charges them.
 //
 // Counting piggybacks on the very same Add() calls that feed the stock
 // `user>>>EMAIL>>>traffic>>>uplink|downlink` counters (see app/dispatcher), so
@@ -34,6 +42,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,8 +53,10 @@ import (
 const (
 	envStateDir  = "XRAY_WL_STATE_DIR"
 	envInboundRE = "XRAY_WL_INBOUND_RE"
+	envFreeRules = "XRAY_WL_FREE_RULES"
 
 	defaultInboundRE = `_CDN_XHTTP$`
+	defaultFreeRules = "wl-ping,wl-monitor,wl-wifi-block"
 
 	JournalName = "usage.jsonl"
 	LockName    = "usage.lock"
@@ -120,6 +131,7 @@ type link struct {
 type Manager struct {
 	dir   string
 	re    *regexp.Regexp
+	free  map[string]bool
 	boot  string
 	users sync.Map // email → *user
 
@@ -159,6 +171,11 @@ func Global() *Manager {
 			os.Stderr.WriteString("wlquota: disabled: " + err.Error() + "\n")
 			return
 		}
+		rules, ok := os.LookupEnv(envFreeRules)
+		if !ok {
+			rules = defaultFreeRules
+		}
+		m.SetFreeRules(rules)
 		m.Start()
 		global = m
 	})
@@ -195,6 +212,69 @@ func New(dir, inboundRE string) (*Manager, error) {
 	}, nil
 }
 
+// SetFreeRules sets the comma-separated routing rule tags that are not charged.
+func (m *Manager) SetFreeRules(list string) {
+	free := make(map[string]bool)
+	for _, t := range strings.Split(list, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			free[t] = true
+		}
+	}
+	m.free = free
+}
+
+// IsFreeRule reports whether traffic routed by this rule tag is not charged.
+func (m *Manager) IsFreeRule(tag string) bool { return m != nil && tag != "" && m.free[tag] }
+
+// Gate holds a link's WL bytes until routing decides whether they are charged.
+type Gate struct {
+	mu    sync.Mutex
+	state atomic.Int32 // 0 undecided, 1 charged, 2 free; written under mu
+	held  [2]int64
+	u     *user
+}
+
+// NewGate creates the gate for one link of email.
+func (m *Manager) NewGate(email string) *Gate { return &Gate{u: m.user(email)} }
+
+// Decide settles the link once; later calls are no-ops. free drops the held
+// bytes and stops counting, otherwise the held bytes are charged.
+func (g *Gate) Decide(free bool) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.state.Load() != 0 {
+		return
+	}
+	if free {
+		g.state.Store(2)
+		g.held = [2]int64{}
+		return
+	}
+	g.state.Store(1)
+	g.u.pending[DirUp].Add(g.held[DirUp])
+	g.u.pending[DirDown].Add(g.held[DirDown])
+	g.held = [2]int64{}
+}
+
+// admit returns true when n should be charged now; while undecided the bytes
+// are held, after a free decision they are dropped.
+func (g *Gate) admit(dir int, n int64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch g.state.Load() {
+	case 0:
+		g.held[dir] += n
+		return false
+	case 1:
+		return true
+	default:
+		return false
+	}
+}
+
 // Boot is the id of this process's journal entries.
 func (m *Manager) Boot() string { return m.boot }
 
@@ -217,12 +297,18 @@ func (m *Manager) Counter(base stats.Counter, email string, dir int) stats.Count
 	return &teeCounter{base: base, m: m, u: m.user(email), dir: dir, l: &link{}}
 }
 
+// GatedCounter is Counter whose WL bytes wait for gate's routing decision.
+func (m *Manager) GatedCounter(base stats.Counter, email string, dir int, gate *Gate) stats.Counter {
+	return &teeCounter{base: base, m: m, u: m.user(email), dir: dir, l: &link{}, gate: gate}
+}
+
 type teeCounter struct {
 	base stats.Counter
 	m    *Manager
 	u    *user
 	dir  int
 	l    *link
+	gate *Gate
 }
 
 func (c *teeCounter) Value() int64 {
@@ -246,6 +332,9 @@ func (c *teeCounter) Add(n int64) int64 {
 	}
 	if n <= 0 {
 		return r
+	}
+	if c.gate != nil && c.gate.state.Load() != 1 && !c.gate.admit(c.dir, n) {
+		return r // held until routing decides, or a free rule
 	}
 	c.u.pending[c.dir].Add(n)
 	c.m.throttle(c.u, c.l, c.dir, n)

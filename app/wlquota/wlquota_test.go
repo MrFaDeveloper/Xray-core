@@ -338,3 +338,63 @@ func TestCloseFlushesAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGateHoldsUntilRoutingDecides(t *testing.T) {
+	m := newTest(t)
+	m.SetFreeRules(" wl-ping, wl-monitor ,wl-wifi-block,")
+	if !m.IsFreeRule("wl-ping") || !m.IsFreeRule("wl-monitor") || m.IsFreeRule("wl-mobile") || m.IsFreeRule("") {
+		t.Fatal("free rules parsed wrong")
+	}
+	base := new(stats.Counter)
+
+	charged := m.NewGate("u")
+	up := m.GatedCounter(base, "u", DirUp, charged)
+	down := m.GatedCounter(base, "u", DirDown, charged)
+	up.Add(700) // read by the sniffer before routing
+	if got := m.Snapshot()["u"]; got != [2]int64{} {
+		t.Fatalf("bytes must wait for routing: %v", got)
+	}
+	charged.Decide(false)
+	down.Add(300)
+	charged.Decide(true) // a second decision is ignored
+	up.Add(5)
+
+	free := m.NewGate("u")
+	fu := m.GatedCounter(base, "u", DirUp, free)
+	fd := m.GatedCounter(base, "u", DirDown, free)
+	fu.Add(100)
+	free.Decide(true)
+	fd.Add(4000)
+	fu.Add(1)
+	free.Decide(false) // ignored
+
+	if got := m.Snapshot()["u"]; got != [2]int64{705, 300} {
+		t.Fatalf("WL %v, want [705 300]", got)
+	}
+	if base.Value() != 700+300+5+100+4000+1 {
+		t.Fatalf("stock counter must see every byte, got %d", base.Value())
+	}
+	var nilGate *Gate
+	nilGate.Decide(true) // no-op
+}
+
+func TestGateConcurrentDecide(t *testing.T) {
+	m := newTest(t)
+	g := m.NewGate("u")
+	c := m.GatedCounter(nil, "u", DirDown, g)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 1000; j++ {
+				c.Add(3)
+			}
+		}()
+	}
+	g.Decide(false)
+	wg.Wait()
+	if got := m.Snapshot()["u"][DirDown]; got != 8*1000*3 {
+		t.Fatalf("got %d", got)
+	}
+}
