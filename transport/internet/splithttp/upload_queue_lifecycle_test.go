@@ -14,8 +14,9 @@ import (
 )
 
 func TestPacketReleaseClearsOwnership(t *testing.T) {
-	b := getPayloadBuffer(4096)
-	p := Packet{Payload: b, pooled: b, Seq: 12}
+	owner := getPayloadBuffer(4096)
+	b := owner.data
+	p := Packet{Payload: b, pooled: owner, Seq: 12}
 	p.release()
 	if p.Payload != nil || p.pooled != nil || p.Reader != nil || p.Seq != 0 {
 		t.Fatal("released packet still retains ownership")
@@ -26,9 +27,10 @@ func TestPacketReleaseClearsOwnership(t *testing.T) {
 func TestUploadQueueCloseClearsPendingHeapAndChannel(t *testing.T) {
 	q := NewUploadQueue(4)
 	for _, seq := range []uint64{2, 0, 1} {
-		b := getPayloadBuffer(65536)
+		owner := getPayloadBuffer(65536)
+		b := owner.data
 		b[0] = byte(seq)
-		if err := q.Push(Packet{Payload: b, pooled: b, Seq: seq}); err != nil {
+		if err := q.Push(Packet{Payload: b, pooled: owner, Seq: seq}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,13 +53,14 @@ func TestUploadQueueCloseClearsPendingHeapAndChannel(t *testing.T) {
 	if n, err := q.Read(out); n != 0 || err != io.EOF {
 		t.Fatalf("closed read: %d %v", n, err)
 	}
-	b := getPayloadBuffer(4096)
-	if err := q.Push(Packet{Payload: b, pooled: b}); err == nil {
+	owner := getPayloadBuffer(4096)
+	b := owner.data
+	if err := q.Push(Packet{Payload: b, pooled: owner}); err == nil {
 		t.Fatal("closed queue accepted a packet")
 	}
 	// Push rejected it before transfer; the caller still owns it.
 	b[0] = 7
-	putPayloadBuffer(b)
+	putPayloadBuffer(owner)
 }
 
 func TestUploadQueueCloseUnblocksFullPush(t *testing.T) {
@@ -66,8 +69,9 @@ func TestUploadQueueCloseUnblocksFullPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := make(chan error, 1)
-	b := getPayloadBuffer(4096)
-	go func() { result <- q.Push(Packet{Seq: 2, Payload: b, pooled: b}) }()
+	owner := getPayloadBuffer(4096)
+	b := owner.data
+	go func() { result <- q.Push(Packet{Seq: 2, Payload: b, pooled: owner}) }()
 	deadline := time.Now().Add(time.Second)
 	for q.pushGate.TryLock() {
 		q.pushGate.Unlock()
@@ -84,7 +88,7 @@ func TestUploadQueueCloseUnblocksFullPush(t *testing.T) {
 		if err == nil {
 			t.Fatal("full queue accepted after close without a reader")
 		}
-		putPayloadBuffer(b) // error leaves ownership with caller
+		putPayloadBuffer(owner) // error leaves ownership with caller
 	case <-time.After(time.Second):
 		t.Fatal("blocked Push did not wake")
 	}
@@ -136,12 +140,13 @@ func TestUploadQueuePushReadCloseRaces(t *testing.T) {
 				defer writers.Done()
 				for i := 0; i < 32; i++ {
 					number := seq.Add(1) - 1
-					b := getPayloadBuffer(8192)
+					owner := getPayloadBuffer(8192)
+					b := owner.data
 					for j := range b {
 						b[j] = byte(number)
 					}
-					if err := q.Push(Packet{Payload: b, pooled: b, Seq: number}); err != nil {
-						putPayloadBuffer(b)
+					if err := q.Push(Packet{Payload: b, pooled: owner, Seq: number}); err != nil {
+						putPayloadBuffer(owner)
 						return
 					}
 				}

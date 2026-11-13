@@ -15,9 +15,10 @@ func TestUploadQueuePartialOrderedAndReordered(t *testing.T) {
 			want = append(want, bytes.Repeat([]byte{byte(i + 1)}, 10001)...)
 		}
 		for _, seq := range order {
-			p := getPayloadBuffer(10001)
+			owner := getPayloadBuffer(10001)
+			p := owner.data
 			copy(p, want[seq*10001:(seq+1)*10001])
-			if err := q.Push(Packet{Payload: p, pooled: p, Seq: uint64(seq)}); err != nil {
+			if err := q.Push(Packet{Payload: p, pooled: owner, Seq: uint64(seq)}); err != nil {
 				t.Fatal(err)
 			}
 		}

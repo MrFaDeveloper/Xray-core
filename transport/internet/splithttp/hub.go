@@ -287,7 +287,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		var bodyPayload []byte
 		// The handler owns the body until Push accepts it. Every early return
 		// (including invalid Seq and a rejected Push) must release that owner.
-		var ownedPayload []byte
+		var ownedPayload *payloadBuffer
 		defer func() {
 			if ownedPayload != nil {
 				putPayloadBuffer(ownedPayload)
@@ -301,12 +301,13 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 				return
 			}
 			if request.ContentLength > 0 {
-				bodyPayload = getPayloadBuffer(int(request.ContentLength))
+				ownedPayload = getPayloadBuffer(int(request.ContentLength))
+				bodyPayload = ownedPayload.data
 				_, readErr = io.ReadFull(request.Body, bodyPayload)
 			} else {
 				bodyPayload, readErr = buf.ReadAllToBytes(io.LimitReader(request.Body, int64(scMaxEachPostBytes)+1))
+				ownedPayload = adoptPayloadBuffer(bodyPayload)
 			}
-			ownedPayload = bodyPayload
 			if readErr != nil {
 				errors.LogInfoInner(context.Background(), readErr, "failed to read body payload")
 				writer.WriteHeader(http.StatusBadRequest)
@@ -332,13 +333,13 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 				payload = cookiePayload
 			default:
 				payload = slices.Concat(headerPayload, cookiePayload, bodyPayload)
-				putPayloadBuffer(bodyPayload)
+				putPayloadBuffer(ownedPayload)
 				ownedPayload = nil
 			}
 		}
-		var pooled []byte
+		var pooled *payloadBuffer
 		if ownedPayload != nil && len(bodyPayload) > 0 && len(payload) > 0 && &payload[0] == &bodyPayload[0] {
-			pooled = bodyPayload
+			pooled = ownedPayload
 		}
 
 		if len(payload) > scMaxEachPostBytes {

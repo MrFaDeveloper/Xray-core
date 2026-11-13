@@ -18,9 +18,9 @@ type Packet struct {
 	Payload []byte
 	Seq     uint64
 
-	// pooled is the getPayloadBuffer buffer backing Payload (if any); it is
-	// returned to the pool once Payload has been fully consumed.
-	pooled []byte
+	// pooled owns the backing storage, independently of the unread sub-slice.
+	// The same owner returns to the pool after consumption or cancellation.
+	pooled *payloadBuffer
 }
 
 type uploadQueue struct {
@@ -221,6 +221,12 @@ const (
 
 var payloadPools [maxPayloadClass + 1]sync.Pool
 
+// Keep the slice header in the pooled owner instead of allocating a fresh
+// &slice on every Put. A live Packet or HTTP handler exclusively owns it.
+type payloadBuffer struct {
+	data []byte
+}
+
 func payloadClass(n int) int {
 	c := minPayloadClass
 	for c <= maxPayloadClass && 1<<c < n {
@@ -229,24 +235,36 @@ func payloadClass(n int) int {
 	return c
 }
 
-func getPayloadBuffer(n int) []byte {
+func getPayloadBuffer(n int) *payloadBuffer {
 	c := payloadClass(n)
 	if c > maxPayloadClass {
-		return make([]byte, n)
+		return &payloadBuffer{data: make([]byte, n)}
 	}
-	if p, ok := payloadPools[c].Get().(*[]byte); ok {
-		return (*p)[:n]
+	if p, ok := payloadPools[c].Get().(*payloadBuffer); ok {
+		p.data = p.data[:n]
+		return p
 	}
-	return make([]byte, n, 1<<c)
+	return &payloadBuffer{data: make([]byte, n, 1<<c)}
 }
 
-// putPayloadBuffer returns a buffer obtained from getPayloadBuffer; buffers
-// of any other capacity are left to the garbage collector.
-func putPayloadBuffer(b []byte) {
+// Unknown-length bodies historically entered these same size-class pools.
+// Preserve that adoption without copying or changing accepted body sizes.
+func adoptPayloadBuffer(b []byte) *payloadBuffer {
 	c := cap(b)
+	if c < 1<<minPayloadClass || c > 1<<maxPayloadClass || c&(c-1) != 0 {
+		return nil
+	}
+	return &payloadBuffer{data: b}
+}
+
+func putPayloadBuffer(p *payloadBuffer) {
+	if p == nil {
+		return
+	}
+	c := cap(p.data)
 	if c < 1<<minPayloadClass || c > 1<<maxPayloadClass || c&(c-1) != 0 {
 		return
 	}
-	b = b[:c]
-	payloadPools[payloadClass(c)].Put(&b)
+	p.data = p.data[:c]
+	payloadPools[payloadClass(c)].Put(p)
 }
