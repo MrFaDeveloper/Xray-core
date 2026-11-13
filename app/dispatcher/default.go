@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/wlquota"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -160,22 +161,28 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 
 	if user != nil && len(user.Email) > 0 {
 		p := d.policy.ForLevel(user.Level)
+		wl := wlFor(sessionInbound)
+		var up, down stats.Counter
 		if p.Stats.UserUplink {
-			name := "user>>>" + user.Email + ">>>traffic>>>uplink"
-			if c, _ := d.stats.GetOrRegisterCounter(name); c != nil {
-				inboundLink.Writer = &SizeStatWriter{
-					Counter: c,
-					Writer:  inboundLink.Writer,
-				}
-			}
+			up, _ = d.stats.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>uplink")
 		}
 		if p.Stats.UserDownlink {
-			name := "user>>>" + user.Email + ">>>traffic>>>downlink"
-			if c, _ := d.stats.GetOrRegisterCounter(name); c != nil {
-				outboundLink.Writer = &SizeStatWriter{
-					Counter: c,
-					Writer:  outboundLink.Writer,
-				}
+			down, _ = d.stats.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>downlink")
+		}
+		if wl != nil {
+			up = wl.Counter(up, user.Email, wlquota.DirUp)
+			down = wl.Counter(down, user.Email, wlquota.DirDown)
+		}
+		if up != nil {
+			inboundLink.Writer = &SizeStatWriter{
+				Counter: up,
+				Writer:  inboundLink.Writer,
+			}
+		}
+		if down != nil {
+			outboundLink.Writer = &SizeStatWriter{
+				Counter: down,
+				Writer:  outboundLink.Writer,
 			}
 		}
 
@@ -198,19 +205,25 @@ func WrapLink(ctx context.Context, policyManager policy.Manager, statsManager st
 
 	if user != nil && len(user.Email) > 0 {
 		p := policyManager.ForLevel(user.Level)
+		wl := wlFor(sessionInbound)
+		var up, down stats.Counter
 		if p.Stats.UserUplink {
-			name := "user>>>" + user.Email + ">>>traffic>>>uplink"
-			if c, _ := statsManager.GetOrRegisterCounter(name); c != nil {
-				link.Reader.(*buf.TimeoutWrapperReader).Counter = c
-			}
+			up, _ = statsManager.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>uplink")
 		}
 		if p.Stats.UserDownlink {
-			name := "user>>>" + user.Email + ">>>traffic>>>downlink"
-			if c, _ := statsManager.GetOrRegisterCounter(name); c != nil {
-				link.Writer = &SizeStatWriter{
-					Counter: c,
-					Writer:  link.Writer,
-				}
+			down, _ = statsManager.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>downlink")
+		}
+		if wl != nil {
+			up = wl.Counter(up, user.Email, wlquota.DirUp)
+			down = wl.Counter(down, user.Email, wlquota.DirDown)
+		}
+		if up != nil {
+			link.Reader.(*buf.TimeoutWrapperReader).Counter = up
+		}
+		if down != nil {
+			link.Writer = &SizeStatWriter{
+				Counter: down,
+				Writer:  link.Writer,
 			}
 		}
 		if p.Stats.UserOnline {
@@ -219,6 +232,23 @@ func WrapLink(ctx context.Context, policyManager policy.Manager, statsManager st
 	}
 
 	return link
+}
+
+// wlFor returns the WL accountant when the inbound is a whitelist inbound.
+// Splice is turned off for such connections: spliced bytes bypass the
+// counter's Add, so they could neither be throttled nor (on the read side)
+// counted before they leave. WL inbounds are XHTTP, which never splices, so
+// this only guards future configs.
+func wlFor(in *session.Inbound) *wlquota.Manager {
+	if in == nil {
+		return nil
+	}
+	m := wlquota.Global()
+	if m == nil || !m.IsWL(in.Tag) {
+		return nil
+	}
+	in.CanSpliceCopy = 3
+	return m
 }
 
 func trackOnlineIP(ctx context.Context, sm stats.Manager, email, ip string) {
