@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/wlquota"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -137,7 +138,7 @@ func (*DefaultDispatcher) Start() error {
 // Close implements common.Closable.
 func (*DefaultDispatcher) Close() error { return nil }
 
-func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *transport.Link) {
+func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *transport.Link, *wlquota.Gate) {
 	opt := pipe.OptionsFromContext(ctx)
 	uplinkReader, uplinkWriter := pipe.New(opt...)
 	downlinkReader, downlinkWriter := pipe.New(opt...)
@@ -158,24 +159,32 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 		user = sessionInbound.User
 	}
 
+	var gate *wlquota.Gate
 	if user != nil && len(user.Email) > 0 {
 		p := d.policy.ForLevel(user.Level)
+		wl := wlFor(sessionInbound)
+		var up, down stats.Counter
 		if p.Stats.UserUplink {
-			name := "user>>>" + user.Email + ">>>traffic>>>uplink"
-			if c, _ := d.stats.GetOrRegisterCounter(name); c != nil {
-				inboundLink.Writer = &SizeStatWriter{
-					Counter: c,
-					Writer:  inboundLink.Writer,
-				}
-			}
+			up, _ = d.stats.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>uplink")
 		}
 		if p.Stats.UserDownlink {
-			name := "user>>>" + user.Email + ">>>traffic>>>downlink"
-			if c, _ := d.stats.GetOrRegisterCounter(name); c != nil {
-				outboundLink.Writer = &SizeStatWriter{
-					Counter: c,
-					Writer:  outboundLink.Writer,
-				}
+			down, _ = d.stats.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>downlink")
+		}
+		if wl != nil {
+			gate = wl.NewGate(user.Email)
+			up = wl.GatedCounter(up, user.Email, wlquota.DirUp, gate)
+			down = wl.GatedCounter(down, user.Email, wlquota.DirDown, gate)
+		}
+		if up != nil {
+			inboundLink.Writer = &SizeStatWriter{
+				Counter: up,
+				Writer:  inboundLink.Writer,
+			}
+		}
+		if down != nil {
+			outboundLink.Writer = &SizeStatWriter{
+				Counter: down,
+				Writer:  outboundLink.Writer,
 			}
 		}
 
@@ -184,10 +193,17 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 		}
 	}
 
-	return inboundLink, outboundLink
+	return inboundLink, outboundLink, gate
 }
 
 func WrapLink(ctx context.Context, policyManager policy.Manager, statsManager stats.Manager, link *transport.Link) *transport.Link {
+	link, gate := wrapLink(ctx, policyManager, statsManager, link)
+	// No routing follows this path (reverse proxy): charge WL bytes as they come.
+	gate.Decide(false)
+	return link
+}
+
+func wrapLink(ctx context.Context, policyManager policy.Manager, statsManager stats.Manager, link *transport.Link) (*transport.Link, *wlquota.Gate) {
 	sessionInbound := session.InboundFromContext(ctx)
 	var user *protocol.MemoryUser
 	if sessionInbound != nil {
@@ -196,21 +212,29 @@ func WrapLink(ctx context.Context, policyManager policy.Manager, statsManager st
 
 	link.Reader = &buf.TimeoutWrapperReader{Reader: link.Reader}
 
+	var gate *wlquota.Gate
 	if user != nil && len(user.Email) > 0 {
 		p := policyManager.ForLevel(user.Level)
+		wl := wlFor(sessionInbound)
+		var up, down stats.Counter
 		if p.Stats.UserUplink {
-			name := "user>>>" + user.Email + ">>>traffic>>>uplink"
-			if c, _ := statsManager.GetOrRegisterCounter(name); c != nil {
-				link.Reader.(*buf.TimeoutWrapperReader).Counter = c
-			}
+			up, _ = statsManager.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>uplink")
 		}
 		if p.Stats.UserDownlink {
-			name := "user>>>" + user.Email + ">>>traffic>>>downlink"
-			if c, _ := statsManager.GetOrRegisterCounter(name); c != nil {
-				link.Writer = &SizeStatWriter{
-					Counter: c,
-					Writer:  link.Writer,
-				}
+			down, _ = statsManager.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>downlink")
+		}
+		if wl != nil {
+			gate = wl.NewGate(user.Email)
+			up = wl.GatedCounter(up, user.Email, wlquota.DirUp, gate)
+			down = wl.GatedCounter(down, user.Email, wlquota.DirDown, gate)
+		}
+		if up != nil {
+			link.Reader.(*buf.TimeoutWrapperReader).Counter = up
+		}
+		if down != nil {
+			link.Writer = &SizeStatWriter{
+				Counter: down,
+				Writer:  link.Writer,
 			}
 		}
 		if p.Stats.UserOnline {
@@ -218,7 +242,38 @@ func WrapLink(ctx context.Context, policyManager policy.Manager, statsManager st
 		}
 	}
 
-	return link
+	return link, gate
+}
+
+type wlGateKey struct{}
+
+func withWLGate(ctx context.Context, g *wlquota.Gate) context.Context {
+	if g == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, wlGateKey{}, g)
+}
+
+func wlGateFrom(ctx context.Context) *wlquota.Gate {
+	g, _ := ctx.Value(wlGateKey{}).(*wlquota.Gate)
+	return g
+}
+
+// wlFor returns the WL accountant when the inbound is a whitelist inbound.
+// Splice is turned off for such connections: spliced bytes bypass the
+// counter's Add, so they could neither be throttled nor (on the read side)
+// counted before they leave. WL inbounds are XHTTP, which never splices, so
+// this only guards future configs.
+func wlFor(in *session.Inbound) *wlquota.Manager {
+	if in == nil {
+		return nil
+	}
+	m := wlquota.Global()
+	if m == nil || !m.IsWL(in.Tag) {
+		return nil
+	}
+	in.CanSpliceCopy = 3
+	return m
 }
 
 func trackOnlineIP(ctx context.Context, sm stats.Manager, email, ip string) {
@@ -283,7 +338,8 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 	}
 
 	sniffingRequest := content.SniffingRequest
-	inbound, outbound := d.getLink(ctx)
+	inbound, outbound, gate := d.getLink(ctx)
+	ctx = withWLGate(ctx, gate)
 	if !sniffingRequest.Enabled {
 		go d.routedDispatch(ctx, outbound, destination)
 	} else {
@@ -338,7 +394,8 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 		content = new(session.Content)
 		ctx = session.ContextWithContent(ctx, content)
 	}
-	outbound = WrapLink(ctx, d.policy, d.stats, outbound)
+	outbound, gate := wrapLink(ctx, d.policy, d.stats, outbound)
+	ctx = withWLGate(ctx, gate)
 	sniffingRequest := content.SniffingRequest
 	if !sniffingRequest.Enabled {
 		d.routedDispatch(ctx, outbound, destination)
@@ -432,6 +489,11 @@ func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, netw
 }
 
 func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.Link, destination net.Destination) {
+	// WL bytes are held from the first read until the route is known; a free
+	// rule (reachability check, monitor, blocked Wi-Fi) drops them, every other
+	// path charges them (the defer covers the early returns).
+	gate := wlGateFrom(ctx)
+	defer gate.Decide(false)
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 
@@ -457,6 +519,9 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 			outTag := route.GetOutboundTag()
 			if h := d.ohm.GetHandler(outTag); h != nil {
 				isPickRoute = 2
+				if gate != nil && wlquota.Global().IsFreeRule(route.GetRuleTag()) {
+					gate.Decide(true)
+				}
 				if route.GetRuleTag() == "" {
 					errors.LogInfo(ctx, "taking detour [", outTag, "] for [", destination, "]")
 				} else {
@@ -489,6 +554,9 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 	}
 
 	ob.Tag = handler.Tag()
+	// The route is final: charge the held WL bytes now. Waiting for the
+	// deferred call would hold them for the whole (long-lived) XHTTP session.
+	gate.Decide(false)
 	if accessMessage := log.AccessMessageFromContext(ctx); accessMessage != nil {
 		if tag := handler.Tag(); tag != "" {
 			if inTag == "" {
