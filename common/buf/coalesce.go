@@ -15,6 +15,15 @@ var coalescePool = sync.Pool{
 	},
 }
 
+// Most batched transport reads contain at most 64 KiB. A response blocked on
+// flow control should not pin a 256 KiB scratch buffer for such a write.
+var smallCoalescePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, MaxBatchReadSize)
+		return &b
+	},
+}
+
 // WriteCoalesced writes mb using as few calls to write as possible by copying
 // consecutive buffers into one contiguous scratch slice (up to MaxCoalesceSize
 // bytes per call). It releases mb. The byte stream is unchanged; only the
@@ -31,8 +40,12 @@ func WriteCoalesced(mb MultiBuffer, write func([]byte) error) error {
 		}
 		return write(mb[0].Bytes())
 	}
-	sp := coalescePool.Get().(*[]byte)
-	defer coalescePool.Put(sp)
+	pool := &coalescePool
+	if len(mb) <= MaxBatchReadSize/Size && mb.Len() <= MaxBatchReadSize {
+		pool = &smallCoalescePool
+	}
+	sp := pool.Get().(*[]byte)
+	defer pool.Put(sp)
 	scratch := *sp
 	n := 0
 	for _, b := range mb {

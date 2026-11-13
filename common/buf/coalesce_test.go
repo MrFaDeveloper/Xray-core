@@ -60,6 +60,22 @@ func TestWriteCoalesced(t *testing.T) {
 	}
 }
 
+func TestWriteCoalescedKeepsLargeWrappedBuffersInOneWrite(t *testing.T) {
+	mb := MultiBuffer{FromBytes(bytes.Repeat([]byte{1}, 64<<10)), FromBytes(bytes.Repeat([]byte{2}, 64<<10))}
+	calls := 0
+	var got bytes.Buffer
+	if err := WriteCoalesced(mb, func(p []byte) error { calls++; _, err := got.Write(p); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || got.Len() != 128<<10 {
+		t.Fatalf("calls=%d bytes=%d", calls, got.Len())
+	}
+	if !bytes.Equal(got.Bytes()[:64<<10], bytes.Repeat([]byte{1}, 64<<10)) ||
+		!bytes.Equal(got.Bytes()[64<<10:], bytes.Repeat([]byte{2}, 64<<10)) {
+		t.Fatal("wrapped buffers changed")
+	}
+}
+
 type batchConn struct {
 	stat.Connection
 	got bytes.Buffer
