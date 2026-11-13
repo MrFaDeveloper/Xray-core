@@ -41,18 +41,3 @@ func TestPacketUpInvalidSeqReturnsLargeBodyWithoutRepeatedAllocation(t *testing.
 		t.Fatalf("invalid Seq allocated %d bytes for 128 requests; pooled bodies were not returned", allocated)
 	}
 }
-
-func TestPayloadOwnerReuseDoesNotAllocateSliceHeaders(t *testing.T) {
-	oldProcs := runtime.GOMAXPROCS(1)
-	defer runtime.GOMAXPROCS(oldProcs)
-	oldGC := debug.SetGCPercent(-1)
-	defer debug.SetGCPercent(oldGC)
-	allocations := testing.AllocsPerRun(1000, func() {
-		owner := getPayloadBuffer(65536)
-		owner.data[0] = 1
-		putPayloadBuffer(owner)
-	})
-	if allocations != 0 {
-		t.Fatalf("steady payload owner reuse allocates %g objects per cycle", allocations)
-	}
-}

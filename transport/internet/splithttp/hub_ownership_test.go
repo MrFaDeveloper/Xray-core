@@ -97,9 +97,8 @@ func TestPacketUpRejectedPushRetainsNoQueuePayload(t *testing.T) {
 
 func TestPacketUpGetCancellationClosesAndRemovesSession(t *testing.T) {
 	h, s := ownershipHandler(t)
-	owner := getPayloadBuffer(65536)
-	b := owner.data
-	if err := s.uploadQueue.Push(Packet{Seq: 1, Payload: b, pooled: owner}); err != nil {
+	b := getPayloadBuffer(65536)
+	if err := s.uploadQueue.Push(Packet{Seq: 1, Payload: b, pooled: b}); err != nil {
 		t.Fatal(err)
 	}
 	accepted := make(chan stat.Connection, 1)

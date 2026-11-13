@@ -118,10 +118,10 @@ func TestSplitConnPacketBatchOwnershipRaces(t *testing.T) {
 				for i := 0; i < 8; i++ {
 					number := seq.Add(1) - 1
 					owner := getPayloadBuffer(packetSize)
-					for j := range owner.data {
-						owner.data[j] = byte(number)
+					for j := range owner {
+						owner[j] = byte(number)
 					}
-					if err := q.Push(Packet{Seq: number, Payload: owner.data, pooled: owner}); err != nil {
+					if err := q.Push(Packet{Seq: number, Payload: owner, pooled: owner}); err != nil {
 						putPayloadBuffer(owner)
 						return
 					}
@@ -235,7 +235,7 @@ func TestSplitConnGenericAndStreamReadersPreserveAdaptivePath(t *testing.T) {
 func TestSplitConnPacketBatchCloseUnblocksGap(t *testing.T) {
 	q := NewUploadQueue(10)
 	owner := getPayloadBuffer(65536)
-	if err := q.Push(Packet{Seq: 1, Payload: owner.data, pooled: owner}); err != nil {
+	if err := q.Push(Packet{Seq: 1, Payload: owner, pooled: owner}); err != nil {
 		t.Fatal(err)
 	}
 	result := make(chan error, 1)
