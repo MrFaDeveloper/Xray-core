@@ -27,6 +27,8 @@ type uploadQueue struct {
 	reader        atomic.Pointer[httpServerConn]
 	pushedPackets chan Packet
 	heap          uploadHeap
+	pending       Packet
+	hasPending    bool
 	nextSeq       uint64
 	maxPackets    int
 	closed        *done.Instance
@@ -74,59 +76,59 @@ func (h *uploadQueue) Read(b []byte) (int, error) {
 		return 0, io.EOF
 	}
 
-	if len(h.heap) == 0 {
+	if len(b) == 0 {
+		return 0, nil
+	}
+
+	for {
+		// Ordered POST bodies are normally consumed across many small reads.
+		// Keep their remaining bytes here instead of boxing the same Packet
+		// into container/heap twice on every partial read.
+		if h.hasPending {
+			n := copy(b, h.pending.Payload)
+			h.pending.Payload = h.pending.Payload[n:]
+			if len(h.pending.Payload) == 0 {
+				h.nextSeq = h.pending.Seq + 1
+				if h.pending.pooled != nil {
+					putPayloadBuffer(h.pending.pooled)
+				}
+				h.pending = Packet{}
+				h.hasPending = false
+			}
+			if n != 0 {
+				return n, nil
+			}
+		}
+		if len(h.heap) != 0 && h.heap[0].Seq <= h.nextSeq {
+			p := heap.Pop(&h.heap).(Packet)
+			if p.Seq == h.nextSeq {
+				h.pending, h.hasPending = p, true
+			} else if p.pooled != nil {
+				putPayloadBuffer(p.pooled)
+			}
+			continue
+		}
+		// The original implementation checked the bound after popping the
+		// smallest packet. Preserve that extra slot while awaiting a gap.
+		if len(h.heap) > h.maxPackets+1 {
+			return 0, errors.New("packet queue is too large")
+		}
 		select {
 		case p := <-h.pushedPackets:
 			if p.Reader != nil {
 				return p.Reader.Read(b)
 			}
-			heap.Push(&h.heap, p)
+			if p.Seq == h.nextSeq {
+				h.pending, h.hasPending = p, true
+			} else if p.Seq > h.nextSeq {
+				heap.Push(&h.heap, p)
+			} else if p.pooled != nil {
+				putPayloadBuffer(p.pooled)
+			}
 		case <-h.closed.Wait():
 			return 0, io.EOF
 		}
 	}
-
-	for len(h.heap) > 0 {
-		packet := heap.Pop(&h.heap).(Packet)
-		n := 0
-
-		if packet.Seq == h.nextSeq {
-			copy(b, packet.Payload)
-			n = min(len(b), len(packet.Payload))
-
-			if n < len(packet.Payload) {
-				// partial read
-				packet.Payload = packet.Payload[n:]
-				heap.Push(&h.heap, packet)
-			} else {
-				h.nextSeq = packet.Seq + 1
-				if packet.pooled != nil {
-					putPayloadBuffer(packet.pooled)
-				}
-			}
-
-			return n, nil
-		}
-
-		// misordered packet
-		if packet.Seq > h.nextSeq {
-			if len(h.heap) > h.maxPackets {
-				// the "reassembly buffer" is too large, and we want to
-				// constrain memory usage somehow. let's tear down the
-				// connection, and hope the application retries.
-				return 0, errors.New("packet queue is too large")
-			}
-			heap.Push(&h.heap, packet)
-			select {
-			case p := <-h.pushedPackets:
-				heap.Push(&h.heap, p)
-			case <-h.closed.Wait():
-				return 0, io.EOF
-			}
-		}
-	}
-
-	return 0, nil
 }
 
 // heap code directly taken from https://pkg.go.dev/container/heap
@@ -146,6 +148,7 @@ func (h *uploadHeap) Pop() any {
 	old := *h
 	n := len(old)
 	x := old[n-1]
+	old[n-1] = Packet{}
 	*h = old[0 : n-1]
 	return x
 }
