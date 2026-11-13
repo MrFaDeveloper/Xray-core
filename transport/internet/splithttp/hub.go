@@ -285,6 +285,14 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		}
 
 		var bodyPayload []byte
+		// The handler owns the body until Push accepts it. Every early return
+		// (including invalid Seq and a rejected Push) must release that owner.
+		var ownedPayload []byte
+		defer func() {
+			if ownedPayload != nil {
+				putPayloadBuffer(ownedPayload)
+			}
+		}()
 		if dataPlacement == PlacementAuto || dataPlacement == PlacementBody {
 			var readErr error
 			if request.ContentLength > int64(scMaxEachPostBytes) {
@@ -295,12 +303,10 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			if request.ContentLength > 0 {
 				bodyPayload = getPayloadBuffer(int(request.ContentLength))
 				_, readErr = io.ReadFull(request.Body, bodyPayload)
-				if readErr != nil {
-					putPayloadBuffer(bodyPayload)
-				}
 			} else {
 				bodyPayload, readErr = buf.ReadAllToBytes(io.LimitReader(request.Body, int64(scMaxEachPostBytes)+1))
 			}
+			ownedPayload = bodyPayload
 			if readErr != nil {
 				errors.LogInfoInner(context.Background(), readErr, "failed to read body payload")
 				writer.WriteHeader(http.StatusBadRequest)
@@ -327,10 +333,11 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			default:
 				payload = slices.Concat(headerPayload, cookiePayload, bodyPayload)
 				putPayloadBuffer(bodyPayload)
+				ownedPayload = nil
 			}
 		}
 		var pooled []byte
-		if len(bodyPayload) > 0 && len(payload) > 0 && &payload[0] == &bodyPayload[0] {
+		if ownedPayload != nil && len(bodyPayload) > 0 && len(payload) > 0 && &payload[0] == &bodyPayload[0] {
 			pooled = bodyPayload
 		}
 
@@ -356,6 +363,9 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			errors.LogInfoInner(context.Background(), err, "failed to upload (PushPayload)")
 			writer.WriteHeader(http.StatusInternalServerError)
 			return
+		}
+		if pooled != nil {
+			ownedPayload = nil // accepted: only the queue may release it
 		}
 
 		if len(bodyPayload) == 0 {
