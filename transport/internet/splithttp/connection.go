@@ -39,6 +39,11 @@ func (*splitConn) PrefersBatchWrites() {}
 // 64 KiB per call during bulk uploads, so they are forwarded to the target
 // with one writev per batch.
 func (c *splitConn) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	if queue, ok := c.reader.(*uploadQueue); ok {
+		if mb, err, handled := queue.readMultiBuffer(); handled {
+			return mb, err
+		}
+	}
 	return c.readState.ReadMultiBuffer(c.reader)
 }
 

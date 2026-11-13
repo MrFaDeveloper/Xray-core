@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/signal/done"
 )
@@ -35,6 +36,7 @@ type uploadQueue struct {
 	heap          uploadHeap
 	pending       Packet
 	hasPending    bool
+	packetBulk    bool
 	nextSeq       uint64
 	maxPackets    int
 	closed        *done.Instance
@@ -122,6 +124,41 @@ func (h *uploadQueue) Read(b []byte) (int, error) {
 	h.consume(n)
 	h.readMu.Unlock()
 	return n, nil
+}
+
+// readMultiBuffer bypasses the generic 64 KiB scratch copy for packet-up.
+// It copies only the current expected packet into ordinary managed Buffers;
+// a short packet never waits for another POST to fill the batch. Stream-up
+// returns handled=false without reading, preserving the generic adapter.
+func (h *uploadQueue) readMultiBuffer() (mb buf.MultiBuffer, err error, handled bool) {
+	if h.reader.Load() != nil {
+		return nil, nil, false
+	}
+	h.readMu.Lock()
+	defer h.readMu.Unlock()
+	if h.reader.Load() != nil {
+		return nil, nil, false
+	}
+	reader, err := h.nextPacket()
+	if reader != nil {
+		return nil, nil, false
+	}
+	if err != nil {
+		return nil, err, true
+	}
+	limit := buf.Size
+	if h.packetBulk {
+		limit = buf.MaxBatchReadSize
+	}
+	n := min(len(h.pending.Payload), int(limit))
+	mb = buf.MergeBytes(make(buf.MultiBuffer, 0, (n+buf.Size-1)/buf.Size), h.pending.Payload[:n])
+	if h.packetBulk {
+		h.packetBulk = n >= 2*buf.Size
+	} else {
+		h.packetBulk = n == buf.Size
+	}
+	h.consume(n)
+	return mb, nil, true
 }
 
 // nextPacket leaves only the expected, nonempty packet in pending. The caller
