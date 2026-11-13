@@ -24,12 +24,6 @@ type Packet struct {
 }
 
 type uploadQueue struct {
-	// Push holds the shared gate until ownership has been transferred or
-	// rejected. Close signals cancellation before waiting for these senders.
-	pushGate      sync.RWMutex
-	readMu        sync.Mutex
-	closeOnce     sync.Once
-	closeErr      error
 	reader        atomic.Pointer[httpServerConn]
 	pushedPackets chan Packet
 	heap          uploadHeap
@@ -51,18 +45,14 @@ func NewUploadQueue(maxPackets int) *uploadQueue {
 }
 
 func (h *uploadQueue) Push(p Packet) error {
-	h.pushGate.RLock()
-	defer h.pushGate.RUnlock()
-	if h.closed.Done() {
-		return errors.New("packet queue closed")
-	}
 	if h.reader.Load() != nil || (p.Reader != nil && !h.reader.CompareAndSwap(nil, p.Reader)) {
 		return errors.New("h.reader already exists")
 	}
 	select {
 	case h.pushedPackets <- p: // no panic
-		// A successful send transfers ownership even if Close races with it.
-		// On an error the caller still owns p and must release its payload.
+		if h.closed.Done() {
+			return errors.New("packet queue closed")
+		}
 		return nil
 	case <-h.closed.Wait():
 		return errors.New("packet queue closed")
@@ -70,123 +60,75 @@ func (h *uploadQueue) Push(p Packet) error {
 }
 
 func (h *uploadQueue) Close() error {
-	h.closeOnce.Do(func() {
-		h.closed.Close()
-		h.pushGate.Lock()
-		defer h.pushGate.Unlock()
-		if reader := h.reader.Load(); reader != nil {
-			h.closeErr = reader.Close()
-		}
-		// Packet reads wake on closed before this lock is taken. Stream reads
-		// run outside readMu: their handler must be able to exit on Wait().
-		h.readMu.Lock()
-		defer h.readMu.Unlock()
-		h.pending.release()
-		h.hasPending = false
-		for i := range h.heap {
-			h.heap[i].release()
-		}
-		h.heap = nil
-		for {
-			select {
-			case p := <-h.pushedPackets:
-				p.release()
-			default:
-				return
-			}
-		}
-	})
-	return h.closeErr
+	h.closed.Close()
+	if reader := h.reader.Load(); reader != nil {
+		return reader.Close()
+	}
+	return nil
 }
 
 func (h *uploadQueue) Read(b []byte) (int, error) {
-	if h.closed.Done() {
-		return 0, io.EOF
-	}
 	if reader := h.reader.Load(); reader != nil {
 		return reader.Read(b)
 	}
+
+	if h.closed.Done() {
+		return 0, io.EOF
+	}
+
 	if len(b) == 0 {
 		return 0, nil
 	}
-	h.readMu.Lock()
-	reader, err := h.nextPacket()
-	if reader != nil || err != nil {
-		h.readMu.Unlock()
-		if reader != nil {
-			return reader.Read(b)
-		}
-		return 0, err
-	}
-	n := copy(b, h.pending.Payload)
-	h.consume(n)
-	h.readMu.Unlock()
-	return n, nil
-}
-
-// nextPacket leaves only the expected, nonempty packet in pending. The caller
-// holds readMu, but must release it before doing any stream-up reader I/O.
-func (h *uploadQueue) nextPacket() (*httpServerConn, error) {
 
 	for {
-		if h.closed.Done() {
-			return nil, io.EOF
-		}
 		// Ordered POST bodies are normally consumed across many small reads.
 		// Keep their remaining bytes here instead of boxing the same Packet
 		// into container/heap twice on every partial read.
 		if h.hasPending {
-			if len(h.pending.Payload) != 0 {
-				return nil, nil
+			n := copy(b, h.pending.Payload)
+			h.pending.Payload = h.pending.Payload[n:]
+			if len(h.pending.Payload) == 0 {
+				h.nextSeq = h.pending.Seq + 1
+				if h.pending.pooled != nil {
+					putPayloadBuffer(h.pending.pooled)
+				}
+				h.pending = Packet{}
+				h.hasPending = false
 			}
-			h.consume(0)
+			if n != 0 {
+				return n, nil
+			}
 		}
 		if len(h.heap) != 0 && h.heap[0].Seq <= h.nextSeq {
 			p := heap.Pop(&h.heap).(Packet)
 			if p.Seq == h.nextSeq {
 				h.pending, h.hasPending = p, true
-			} else {
-				p.release()
+			} else if p.pooled != nil {
+				putPayloadBuffer(p.pooled)
 			}
 			continue
 		}
 		// The original implementation checked the bound after popping the
 		// smallest packet. Preserve that extra slot while awaiting a gap.
 		if len(h.heap) > h.maxPackets+1 {
-			return nil, errors.New("packet queue is too large")
+			return 0, errors.New("packet queue is too large")
 		}
 		select {
 		case p := <-h.pushedPackets:
 			if p.Reader != nil {
-				return p.Reader, nil
+				return p.Reader.Read(b)
 			}
 			if p.Seq == h.nextSeq {
 				h.pending, h.hasPending = p, true
 			} else if p.Seq > h.nextSeq {
 				heap.Push(&h.heap, p)
-			} else {
-				p.release()
+			} else if p.pooled != nil {
+				putPayloadBuffer(p.pooled)
 			}
 		case <-h.closed.Wait():
-			return nil, io.EOF
+			return 0, io.EOF
 		}
 	}
-}
-
-func (h *uploadQueue) consume(n int) {
-	h.pending.Payload = h.pending.Payload[n:]
-	if len(h.pending.Payload) == 0 {
-		h.nextSeq = h.pending.Seq + 1
-		h.pending.release()
-		h.hasPending = false
-	}
-}
-
-func (p *Packet) release() {
-	if p.pooled != nil {
-		putPayloadBuffer(p.pooled)
-	}
-	*p = Packet{}
 }
 
 // heap code directly taken from https://pkg.go.dev/container/heap
