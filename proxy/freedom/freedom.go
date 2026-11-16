@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"io"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -102,6 +103,7 @@ type Handler struct {
 	finalRules      []*FinalRule
 	resolveStrategy internet.DomainStrategy
 	usesDialerProxy bool
+	strictFinalIP   bool
 }
 
 func buildFinalRule(config *FinalRuleConfig) (*FinalRule, error) {
@@ -191,9 +193,37 @@ func (h *Handler) matchFinalRule(network net.Network, address net.Address, port 
 	return nil
 }
 
+// checkedTargets resolves once and checks every answer before returning literal
+// IP destinations. Dialling one of those destinations cannot trigger a second,
+// potentially different DNS lookup between the security check and connect.
+func (h *Handler) checkedTargets(destination net.Destination, defaultRule *FinalRule, lookup func(string) ([]net.IP, error)) ([]net.Destination, *net.Destination, *FinalRule, error) {
+	ips, err := lookup(destination.Address.Domain())
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(ips) == 0 {
+		return nil, nil, nil, errors.New("DNS returned no addresses for ", destination.Address.Domain())
+	}
+	targets := make([]net.Destination, 0, len(ips))
+	for _, ip := range ips {
+		address := net.IPAddress(ip)
+		if address == nil {
+			return nil, nil, nil, errors.New("DNS returned an invalid IP address")
+		}
+		target := destination
+		target.Address = address
+		if rule := h.matchFinalRule(target.Network, target.Address, target.Port, defaultRule); rule != nil && rule.action == RuleAction_Block {
+			return nil, &target, rule, nil
+		}
+		targets = append(targets, target)
+	}
+	return targets, nil, nil, nil
+}
+
 // Init initializes the Handler with necessary parameters.
 func (h *Handler) Init(config *Config, pm policy.Manager) error {
 	h.config = config
+	h.strictFinalIP = os.Getenv("XRAY_EGRESS_POLICY_DIR") != ""
 	h.policyManager = pm
 	if h.usesDialerProxy { // freedom is not the final outbound, final rules do not apply
 		if len(config.FinalRules) > 0 {
@@ -322,6 +352,37 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
 	var blockedDest *net.Destination
 	var blockedRule *FinalRule
 	err := retry.ExponentialBackoff(5, 100).On(func() error {
+		if h.strictFinalIP && defaultRule != nil && destination.Address.Family().IsDomain() && len(h.finalRules) > 0 && !h.usesDialerProxy {
+			lookup := func(domain string) ([]net.IP, error) {
+				if strategy := h.resolveStrategy; strategy.HasStrategy() {
+					return internet.LookupForIP(domain, strategy, outGateway)
+				}
+				addrs, err := net.DefaultResolver.LookupIPAddr(ctx, domain)
+				if err != nil {
+					return nil, err
+				}
+				ips := make([]net.IP, 0, len(addrs))
+				for _, addr := range addrs {
+					ips = append(ips, addr.IP)
+				}
+				return ips, nil
+			}
+			targets, denied, rule, err := h.checkedTargets(destination, defaultRule, lookup)
+			if err != nil {
+				return err
+			}
+			if denied != nil {
+				blockedDest, blockedRule = denied, rule
+				return nil
+			}
+			for _, target := range targets {
+				conn, err = dialer.Dial(ctx, target)
+				if err == nil {
+					return nil
+				}
+			}
+			return err
+		}
 		if destination.Address.Family().IsDomain() {
 			if defaultRule != nil || len(h.finalRules) > 0 {
 				if strategy := h.resolveStrategy; strategy.HasStrategy() {

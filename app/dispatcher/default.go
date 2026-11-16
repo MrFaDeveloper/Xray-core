@@ -9,6 +9,7 @@ import (
 	"github.com/xtls/xray-core/app/wlquota"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/egresspolicy"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
@@ -99,12 +100,15 @@ type DefaultDispatcher struct {
 	policy policy.Manager
 	stats  stats.Manager
 	fdns   dns.FakeDNSEngine
+	dns    dns.Client
+	egress *egressGuard
 }
 
 func init() {
 	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
 		d := new(DefaultDispatcher)
 		if err := core.RequireFeatures(ctx, func(om outbound.Manager, router routing.Router, pm policy.Manager, sm stats.Manager, dc dns.Client) error {
+			d.dns = dc
 			core.OptionalFeatures(ctx, func(fdns dns.FakeDNSEngine) {
 				d.fdns = fdns
 			})
@@ -122,6 +126,11 @@ func (d *DefaultDispatcher) Init(config *Config, om outbound.Manager, router rou
 	d.router = router
 	d.policy = pm
 	d.stats = sm
+	guard, err := loadEgressGuard()
+	if err != nil {
+		return err
+	}
+	d.egress = guard
 	return nil
 }
 
@@ -131,12 +140,20 @@ func (*DefaultDispatcher) Type() interface{} {
 }
 
 // Start implements common.Runnable.
-func (*DefaultDispatcher) Start() error {
+func (d *DefaultDispatcher) Start() error {
+	if d.egress != nil {
+		return d.egress.start()
+	}
 	return nil
 }
 
 // Close implements common.Closable.
-func (*DefaultDispatcher) Close() error { return nil }
+func (d *DefaultDispatcher) Close() error {
+	if d.egress != nil {
+		d.egress.close()
+	}
+	return nil
+}
 
 func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *transport.Link, *wlquota.Gate) {
 	opt := pipe.OptionsFromContext(ctx)
@@ -551,6 +568,26 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 		common.Close(link.Writer)
 		common.Interrupt(link.Reader)
 		return
+	}
+
+	if d.egress != nil && len(outbounds) == 1 && d.egress.applies(ctx, handler.Tag(), handler.ProxySettings) {
+		original := ob.Target
+		name := routingLink.GetTargetDomain()
+		checked, decision, err := d.egress.policy.Evaluate(name, original, d.egressLookup)
+		if err != nil || decision == egresspolicy.Block || decision == egresspolicy.Direct {
+			if err != nil {
+				d.egress.lookupErrors.Add(1)
+			}
+			d.egress.denied.Add(1)
+			common.Close(link.Writer)
+			common.Interrupt(link.Reader)
+			return
+		}
+		d.egress.allowed.Add(1)
+		ob.Target = checked
+		if original.Network == net.Network_UDP {
+			link.Reader = d.egress.wrapPackets(link.Reader, original, checked, d.egressLookup)
+		}
 	}
 
 	ob.Tag = handler.Tag()
