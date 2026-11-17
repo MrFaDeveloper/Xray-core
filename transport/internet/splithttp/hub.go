@@ -44,6 +44,7 @@ type requestHandler struct {
 	sessions       sync.Map
 	localAddr      net.Addr
 	socketSettings *internet.SocketConfig
+	shapingPolicy  *downloadShapePolicy
 }
 
 type httpSession struct {
@@ -405,12 +406,21 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		if sessionId != "" { // if not stream-one
 			conn.reader = currentSession.uploadQueue
 		}
+		if shape, err := h.shapingPolicy.current(); shape != nil {
+			httpSC.shaping = &downloadShapeState{config: *shape}
+			if err != nil {
+				errors.LogWarning(context.Background(), "XHTTP shaping retained previous policy: ", err)
+			}
+		} else if err != nil {
+			errors.LogWarning(context.Background(), "XHTTP shaping retained previous policy: ", err)
+		}
 
 		h.ln.addConn(stat.Connection(&conn))
 
 		// "A ResponseWriter may not be used after [Handler.ServeHTTP] has returned."
 		select {
 		case <-request.Context().Done():
+			httpSC.abort()
 		case <-httpSC.Wait():
 		}
 
@@ -426,6 +436,7 @@ type httpServerConn struct {
 	*done.Instance
 	io.Reader // no need to Close request.Body
 	http.ResponseWriter
+	shaping *downloadShapeState
 }
 
 func (c *httpServerConn) Write(b []byte) (int, error) {
@@ -433,6 +444,9 @@ func (c *httpServerConn) Write(b []byte) (int, error) {
 	defer c.Unlock()
 	if c.Done() {
 		return 0, io.ErrClosedPipe
+	}
+	if c.shaping != nil {
+		return c.writeShapedLocked(b)
 	}
 	n, err := c.ResponseWriter.Write(b)
 	if err == nil {
@@ -452,6 +466,12 @@ func (c *httpServerConn) WriteMultiBuffer(mb buf.MultiBuffer) error {
 		buf.ReleaseMulti(mb)
 		return io.ErrClosedPipe
 	}
+	if c.shaping != nil {
+		return buf.WriteCoalesced(mb, func(b []byte) error {
+			_, err := c.writeShapedLocked(b)
+			return err
+		})
+	}
 	err := buf.WriteCoalesced(mb, func(b []byte) error {
 		_, err := c.ResponseWriter.Write(b)
 		return err
@@ -465,6 +485,15 @@ func (c *httpServerConn) WriteMultiBuffer(mb buf.MultiBuffer) error {
 func (c *httpServerConn) Close() error {
 	c.Lock()
 	defer c.Unlock()
+	if c.shaping != nil {
+		c.stopShapeTimerLocked()
+		if !c.Done() {
+			c.flushShapeLocked()
+		}
+		c.shaping.pending = nil
+		c.Instance.Close()
+		return c.shaping.err
+	}
 	return c.Instance.Close()
 }
 
@@ -484,6 +513,10 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 		addConn: addConn,
 	}
 	l.config = streamSettings.ProtocolSettings.(*Config)
+	shapingPolicy, shapeErr := newDownloadShapePolicy(int(port))
+	if shapeErr != nil {
+		return nil, errors.New("failed to load server XHTTP shaping").Base(shapeErr)
+	}
 	if l.config != nil {
 		if streamSettings.SocketSettings == nil {
 			streamSettings.SocketSettings = &internet.SocketConfig{}
@@ -497,6 +530,7 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 		sessionMu:      &sync.Mutex{},
 		sessions:       sync.Map{},
 		socketSettings: streamSettings.SocketSettings,
+		shapingPolicy:  shapingPolicy,
 	}
 	tlsConfig := getTLSConfig(streamSettings)
 	l.isH3 = len(tlsConfig.NextProtos) == 1 && tlsConfig.NextProtos[0] == "h3"

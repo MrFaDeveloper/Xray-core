@@ -20,6 +20,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol/tls/cert"
 	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/crypto/x509roots/fallback/bundle"
+	"google.golang.org/protobuf/proto"
 )
 
 var globalSessionCache = tls.NewLRUClientSessionCache(128)
@@ -48,11 +49,20 @@ func (c *Config) loadSelfCertPool() (*x509.CertPool, error) {
 
 // BuildCertificates builds a list of TLS certificates from proto definition.
 func (c *Config) BuildCertificates() []*tls.Certificate {
+	return c.buildCertificates(new(sync.RWMutex))
+}
+
+func (c *Config) buildCertificates(access *sync.RWMutex) []*tls.Certificate {
 	certs := make([]*tls.Certificate, 0, len(c.Certificate))
+	ready := make(chan struct{})
+	defer close(ready)
 	for _, entry := range c.Certificate {
 		if entry.Usage != Certificate_ENCIPHERMENT {
 			continue
 		}
+		// Each server config owns its reload state. A ticker must not mutate the
+		// shared protobuf while another listener builds the same certificates.
+		entry = proto.Clone(entry).(*Certificate)
 		getX509KeyPair := func() *tls.Certificate {
 			keyPair, err := tls.X509KeyPair(entry.Certificate, entry.Key)
 			if err != nil {
@@ -73,7 +83,11 @@ func (c *Config) BuildCertificates() []*tls.Certificate {
 		}
 		index := len(certs) - 1
 		setupOcspTicker(entry, func(isReloaded, isOcspstapling bool) {
+			<-ready // the slice header is immutable after initial construction
+			access.RLock()
 			cert := certs[index]
+			previous := cert
+			access.RUnlock()
 			if isReloaded {
 				if newKeyPair := getX509KeyPair(); newKeyPair != nil {
 					cert = newKeyPair
@@ -85,10 +99,17 @@ func (c *Config) BuildCertificates() []*tls.Certificate {
 				if newOCSPData, err := ocsp.GetOCSPForCert(cert.Certificate); err != nil {
 					errors.LogWarningInner(context.Background(), err, "ignoring invalid OCSP")
 				} else if string(newOCSPData) != string(cert.OCSPStaple) {
-					cert.OCSPStaple = newOCSPData
+					// A certificate already returned to crypto/tls is immutable.
+					copy := *cert
+					copy.OCSPStaple = bytes.Clone(newOCSPData)
+					cert = &copy
 				}
 			}
-			certs[index] = cert
+			if cert != previous {
+				access.Lock()
+				certs[index] = cert
+				access.Unlock()
+			}
 		})
 	}
 	return certs
@@ -412,7 +433,13 @@ func (c *Config) GetTLSConfig(opts ...Option) *tls.Config {
 	if len(caCerts) > 0 {
 		config.GetCertificate = getGetCertificateFunc(config, caCerts)
 	} else {
-		config.GetCertificate = getNewGetCertificateFunc(c.BuildCertificates(), c.RejectUnknownSni)
+		access := new(sync.RWMutex)
+		selectCertificate := getNewGetCertificateFunc(c.buildCertificates(access), c.RejectUnknownSni)
+		config.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			access.RLock()
+			defer access.RUnlock()
+			return selectCertificate(hello)
+		}
 	}
 
 	if sn := c.parseServerName(); len(sn) > 0 {

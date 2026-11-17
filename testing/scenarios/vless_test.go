@@ -1,10 +1,13 @@
 package scenarios
 
 import (
+	gotls "crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -514,6 +517,15 @@ func TestVlessXtlsVisionReality(t *testing.T) {
 // Beacuse figerprint support may be broken after utls/reality update
 // Known working fingerprint: chrome, firefox, safari
 func TestVlessRealityFingerprints(t *testing.T) {
+	// The cover target belongs to this test. External google.com made otherwise
+	// local fingerprint roundtrips depend on regional filtering and Internet loss.
+	cover := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	cover.EnableHTTP2 = true
+	cover.TLS = &gotls.Config{MinVersion: gotls.VersionTLS13, MaxVersion: gotls.VersionTLS13}
+	cover.StartTLS()
+	defer cover.Close()
 	TestFingerprint := func(fingerprint string) error {
 		tcpServer := tcp.Server{
 			MsgProcessor: xor,
@@ -546,7 +558,7 @@ func TestVlessRealityFingerprints(t *testing.T) {
 							SecuritySettings: []*serial.TypedMessage{
 								serial.ToTypedMessage(&reality.Config{
 									Show:        false,
-									Dest:        "www.google.com:443", // use google for now, may fail in some region
+									Dest:        cover.Listener.Addr().String(),
 									ServerNames: []string{"www.google.com"},
 									PrivateKey:  privateKey,
 									ShortIds:    shortIds,
