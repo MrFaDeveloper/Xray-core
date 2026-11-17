@@ -93,17 +93,29 @@ func TestDownloadShapeBulkAndTailStayByteExact(t *testing.T) {
 func TestDownloadShapeTimerCombinesSmallWrites(t *testing.T) {
 	c, w := shapedConnection(25)
 	defer c.Close()
+	// Keep setup in one critical section: a loaded/race-instrumented runner
+	// may legitimately spend more than the configured delay between Write calls.
+	c.Lock()
+	var writeErr error
 	for range 20 {
-		if _, err := c.Write([]byte("small")); err != nil {
-			t.Fatal(err)
+		if _, writeErr = c.writeShapedLocked([]byte("small")); writeErr != nil {
+			break
 		}
 	}
-	if data, _, _, _ := w.snapshot(); len(data) != 0 {
+	initial, _, _, _ := w.snapshot()
+	c.Unlock()
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if len(initial) != 0 {
 		t.Fatal("flushed before timer")
 	}
 	deadline := time.Now().Add(time.Second)
 	for {
+		// Observe Write+Flush together, not the valid instant between them.
+		c.Lock()
 		data, writes, flushes, _ := w.snapshot()
+		c.Unlock()
 		if len(data) > 0 {
 			if string(data) != string(bytes.Repeat([]byte("small"), 20)) || writes != 1 || flushes != 1 {
 				t.Fatal("timer did not coalesce")
