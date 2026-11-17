@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -42,6 +43,9 @@ type httpHandler struct {
 
 	limiter  *userConnLimiter
 	limitKey string // user registered in limiter, "" if none
+
+	masqCongestion           func()
+	masqCongestionConfigured bool
 }
 
 func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
@@ -124,7 +128,24 @@ func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.AuthHTTP(w, r) {
 		return
 	}
+	h.configureMasqueradeCongestion()
 	h.masqHandler.ServeHTTP(w, r)
+}
+
+// Configure the optional controller once, before the first ordinary HTTP/3
+// response. Authentication owns the same lock and may replace this controller
+// with the negotiated Hysteria controller afterwards.
+func (h *httpHandler) configureMasqueradeCongestion() {
+	if h.masqCongestion == nil {
+		return
+	}
+	h.Lock()
+	defer h.Unlock()
+	if h.auth || h.masqCongestionConfigured {
+		return
+	}
+	h.masqCongestion()
+	h.masqCongestionConfigured = true
 }
 
 func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, err error) (bool, error) {
@@ -164,9 +185,10 @@ type Listener struct {
 	listener *quic.Listener
 
 	limiter *userConnLimiter
+	masqBBR bool
 }
 
-func (l *Listener) handleClient(conn *quic.Conn) {
+func (l *Listener) newHTTPHandler(conn *quic.Conn) *httpHandler {
 	handler := &httpHandler{
 		validator:   l.validator,
 		config:      l.config,
@@ -176,6 +198,16 @@ func (l *Listener) handleClient(conn *quic.Conn) {
 		conn:        conn,
 		limiter:     l.limiter,
 	}
+	if l.masqBBR && l.quicParams.Congestion != "reno" {
+		handler.masqCongestion = func() {
+			congestion.UseBBR(conn, bbr.Profile(l.quicParams.BbrProfile))
+		}
+	}
+	return handler
+}
+
+func (l *Listener) handleClient(conn *quic.Conn) {
+	handler := l.newHTTPHandler(conn)
 	h3s := http3.Server{
 		Handler:          handler,
 		StreamDispatcher: handler.StreamDispatcher,
@@ -372,11 +404,16 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 		listener: listener,
 
 		limiter: newUserConnLimiter(maxConnsPerUser),
+		masqBBR: masqueradeBBREnabled(),
 	}
 
 	go l.keepAccepting()
 
 	return l, nil
+}
+
+func masqueradeBBREnabled() bool {
+	return os.Getenv("XRAY_H3_MASQUERADE_BBR") == "1"
 }
 
 func init() {
