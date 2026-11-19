@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/userprio"
 	"github.com/xtls/xray-core/app/wlquota"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -173,6 +174,10 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 			up = wl.Counter(up, user.Email, wlquota.DirUp)
 			down = wl.Counter(down, user.Email, wlquota.DirDown)
 		}
+		if pr := prioFor(sessionInbound); pr != nil {
+			up = pr.Counter(up, user.Email, userprio.DirUp)
+			down = pr.Counter(down, user.Email, userprio.DirDown)
+		}
 		if up != nil {
 			inboundLink.Writer = &SizeStatWriter{
 				Counter: up,
@@ -217,6 +222,10 @@ func WrapLink(ctx context.Context, policyManager policy.Manager, statsManager st
 			up = wl.Counter(up, user.Email, wlquota.DirUp)
 			down = wl.Counter(down, user.Email, wlquota.DirDown)
 		}
+		if pr := prioFor(sessionInbound); pr != nil {
+			up = pr.Counter(up, user.Email, userprio.DirUp)
+			down = pr.Counter(down, user.Email, userprio.DirDown)
+		}
 		if up != nil {
 			link.Reader.(*buf.TimeoutWrapperReader).Counter = up
 		}
@@ -249,6 +258,40 @@ func wlFor(in *session.Inbound) *wlquota.Manager {
 	}
 	in.CanSpliceCopy = 3
 	return m
+}
+
+// prioFor returns the subscription-priority shaper when the feature is
+// enabled. Splice is turned off for every connection the feature can shape:
+// spliced bytes bypass the counter's Add, so a capped user could not be
+// paced. The feature is on only with XRAY_PRIO_STATE_DIR / XRAY_WL_STATE_DIR
+// set, so a node without them keeps stock splice behavior.
+func prioFor(in *session.Inbound) *userprio.Manager {
+	if in == nil {
+		return nil
+	}
+	m := userprio.Global()
+	if m == nil {
+		return nil
+	}
+	in.CanSpliceCopy = 3
+	return m
+}
+
+// denyNew refuses a new connection when the node is congested and the user's
+// subscription weight is below the policy threshold (load shedding, opt-in).
+// Connections without an authenticated user (API, probes) always pass.
+func denyNew(in *session.Inbound) error {
+	if in == nil || in.User == nil || in.User.Email == "" {
+		return nil
+	}
+	m := userprio.Global()
+	if m == nil {
+		return nil
+	}
+	if m.DenyNew(in.User.Email) {
+		return errors.New("userprio: connection refused for overloaded node")
+	}
+	return nil
 }
 
 func trackOnlineIP(ctx context.Context, sm stats.Manager, email, ip string) {
@@ -297,6 +340,9 @@ func (d *DefaultDispatcher) shouldOverride(ctx context.Context, result SniffResu
 func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destination) (*transport.Link, error) {
 	if !destination.IsValid() {
 		panic("Dispatcher: Invalid destination.")
+	}
+	if err := denyNew(session.InboundFromContext(ctx)); err != nil {
+		return nil, err
 	}
 	outbounds := session.OutboundsFromContext(ctx)
 	if len(outbounds) == 0 {
@@ -354,6 +400,9 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.Destination, outbound *transport.Link) error {
 	if !destination.IsValid() {
 		return errors.New("Dispatcher: Invalid destination.")
+	}
+	if err := denyNew(session.InboundFromContext(ctx)); err != nil {
+		return err
 	}
 	outbounds := session.OutboundsFromContext(ctx)
 	if len(outbounds) == 0 {

@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xtls/xray-core/app/userprio"
 	"github.com/xtls/xray-core/app/wlquota"
 	"github.com/xtls/xray-core/common/cmdarg"
 	"github.com/xtls/xray-core/common/errors"
@@ -100,6 +101,7 @@ func executeRun(cmd *base.Command, args []string) {
 	// Runs after server.Close(): the last WL bytes of closing connections are
 	// journaled before exit.
 	defer wlquota.Shutdown()
+	defer userprio.Shutdown()
 	defer server.Close()
 
 	// Explicitly triggering GC to remove garbage from config loading.
