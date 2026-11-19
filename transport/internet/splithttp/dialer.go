@@ -142,6 +142,11 @@ func createHTTPClient(dest net.Destination, streamSettings *internet.MemoryStrea
 			}
 		}
 
+		// Экспериментальная мимикрийная ручка: группировка кадров HTTP/2 в одну
+		// TLS-запись (XRAY_XHTTP_WRITE_COALESCE="максБайт,максЗадержкаМС").
+		if wc := writeCoalesceFromEnv(); wc != nil {
+			conn = newWriteCoalescingConn(conn, wc.maxBytes, wc.maxDelay)
+		}
 		return conn, nil
 	}
 
