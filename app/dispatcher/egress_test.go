@@ -69,7 +69,7 @@ func TestGuardFiltersAndPinsEachUDPPacket(t *testing.T) {
 	initial := net.UDPDestination(net.ParseAddress("allowed.example"), 443)
 	lookup := func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("8.8.8.8")}, nil }
 	checked := net.UDPDestination(net.ParseAddress("8.8.8.8"), 443)
-	got, err := g.wrapPackets(r, initial, checked, lookup).ReadMultiBuffer()
+	got, err := g.wrapPackets(r, initial, checked, lookup, "").ReadMultiBuffer()
 	if err != io.EOF || len(got) != 1 || got[0].UDP.Address.String() != "8.8.8.8" || g.denied.Load() != 2 {
 		t.Fatalf("unexpected packets, count or error: %d %d %v", len(got), g.denied.Load(), err)
 	}

@@ -643,11 +643,13 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 	if d.egress != nil && len(outbounds) == 1 && d.egress.applies(ctx, handler.Tag(), handler.ProxySettings) {
 		original := ob.Target
 		name := routingLink.GetTargetDomain()
+		email := session.InboundFromContext(ctx).User.Email
 		checked, decision, err := d.egress.policy.Evaluate(name, original, d.egressLookup)
 		if err != nil || decision == egresspolicy.Block || decision == egresspolicy.Direct {
 			if err != nil {
 				d.egress.lookupErrors.Add(1)
 			}
+			recordEgressDirectRejection(email, decision, err)
 			d.egress.denied.Add(1)
 			common.Close(link.Writer)
 			common.Interrupt(link.Reader)
@@ -656,7 +658,7 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 		d.egress.allowed.Add(1)
 		ob.Target = checked
 		if original.Network == net.Network_UDP {
-			link.Reader = d.egress.wrapPackets(link.Reader, original, checked, d.egressLookup)
+			link.Reader = d.egress.wrapPackets(link.Reader, original, checked, d.egressLookup, email)
 		}
 	}
 

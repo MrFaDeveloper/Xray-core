@@ -15,6 +15,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/egresspolicy"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
@@ -149,6 +150,23 @@ func (d *DefaultDispatcher) egressLookup(domain string) ([]net.IP, error) {
 	return ips, err
 }
 
+// The node agent uses this access event to notify the owner. Do not include a
+// source address, destination or free-form data from the rejected connection.
+func recordEgressDirectRejection(email string, decision egresspolicy.Decision, err error) {
+	if err != nil || decision != egresspolicy.Direct || email == "" {
+		return
+	}
+	for _, digit := range email {
+		if digit < '0' || digit > '9' {
+			return
+		}
+	}
+	log.Record(&log.AccessMessage{
+		From: "-", To: "-", Status: log.AccessRejected,
+		Reason: "dropconnect-egress-direct", Email: email,
+	})
+}
+
 type packetDecision struct {
 	target  net.Destination
 	allowed bool
@@ -161,6 +179,7 @@ type guardedPacketReader struct {
 	initial net.Destination
 	checked net.Destination
 	lookup  egresspolicy.Lookup
+	email   string
 	cache   map[string]packetDecision
 }
 
@@ -168,8 +187,8 @@ func (r *guardedPacketReader) Interrupt() { _ = common.Interrupt(r.reader) }
 
 func (r *guardedPacketReader) Close() error { return common.Close(r.reader) }
 
-func (g *egressGuard) wrapPackets(reader buf.Reader, initial, checked net.Destination, lookup egresspolicy.Lookup) buf.Reader {
-	return &guardedPacketReader{reader: reader, guard: g, initial: initial, checked: checked, lookup: lookup, cache: make(map[string]packetDecision)}
+func (g *egressGuard) wrapPackets(reader buf.Reader, initial, checked net.Destination, lookup egresspolicy.Lookup, email string) buf.Reader {
+	return &guardedPacketReader{reader: reader, guard: g, initial: initial, checked: checked, lookup: lookup, email: email, cache: make(map[string]packetDecision)}
 }
 
 func (r *guardedPacketReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
@@ -201,6 +220,7 @@ func (r *guardedPacketReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 				if err != nil {
 					r.guard.lookupErrors.Add(1)
 				}
+				recordEgressDirectRejection(r.email, action, err)
 				result = packetDecision{target: checked, allowed: err == nil && action != egresspolicy.Block && action != egresspolicy.Direct, until: time.Now().Add(30 * time.Second)}
 				if len(r.cache) >= 256 {
 					clear(r.cache)
