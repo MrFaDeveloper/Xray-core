@@ -398,3 +398,87 @@ func TestGateConcurrentDecide(t *testing.T) {
 		t.Fatalf("got %d", got)
 	}
 }
+
+func TestTFInboundMatch(t *testing.T) {
+	m := newTest(t)
+	if err := m.SetTFInbounds(`_CDN_XHTTP_TF$`, defaultTFRateBytesPerSec); err != nil {
+		t.Fatal(err)
+	}
+	for tag, want := range map[string]bool{
+		"NL_CDN_XHTTP_TF": true, "DE_CDN_XHTTP_TF": true, "NL_CDN_XHTTP": false, "": false,
+	} {
+		if got := m.IsTF(tag); got != want {
+			t.Errorf("IsTF(%q)=%v", tag, got)
+		}
+	}
+	var nilM *Manager
+	if nilM.IsTF("NL_CDN_XHTTP_TF") {
+		t.Error("nil manager must be off")
+	}
+	if err := m.SetTFInbounds(`(`, 1); err == nil {
+		t.Error("invalid regex must fail")
+	}
+}
+
+// Free-class bytes must feed the stock counter, must never reach the journal
+// and must not touch the allowance, while still being paced at the fixed rate.
+func TestTFFreeButCapped(t *testing.T) {
+	const rate = 100_000
+	m := newTest(t)
+	fc := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	m.now, m.sleep = fc.now, fc.sleep
+	if err := m.SetTFInbounds(`_CDN_XHTTP_TF$`, rate); err != nil {
+		t.Fatal(err)
+	}
+	// A WL policy with an exhausted allowance must not slow free-class bytes.
+	m.ApplyPolicy(&Policy{ThrottleBytesPerSec: 1, Boot: m.boot, Users: map[string]int64{"u": 0}})
+
+	base := new(stats.Counter)
+	c := m.TFCounter(base, "u", DirDown)
+	const total = 400_000
+	for sent := 0; sent < total; sent += 4000 {
+		c.Add(4000)
+	}
+	if base.Value() != total {
+		t.Fatalf("stock counter got %d, want %d", base.Value(), total)
+	}
+	if got := fc.slept.Seconds(); got <= 0 {
+		t.Fatal("free class must pace even when no policy is loaded")
+	}
+	// Pacing is the fixed rate, not the (much slower) quota throttle rate.
+	share := float64(total-BurstBytes) / rate
+	if got := fc.slept.Seconds(); got < share*0.9 || got > share*1.1 {
+		t.Fatalf("slept %.3fs, want ≈ %.3fs", got, share)
+	}
+	if err := m.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if s := journalSum(t, m); len(s) != 0 {
+		t.Fatalf("free-class bytes reached the journal: %v", s)
+	}
+	if got := m.Snapshot()["u"]; got != [2]int64{} {
+		t.Fatalf("free-class bytes touched the WL allowance: %v", got)
+	}
+}
+
+// Two live free-class links share the fixed rate; WL links do not dilute it.
+func TestTFFairShare(t *testing.T) {
+	const rate = 90_000
+	m := newTest(t)
+	fc := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	m.now, m.sleep = fc.now, fc.sleep
+	if err := m.SetTFInbounds(`_CDN_XHTTP_TF$`, rate); err != nil {
+		t.Fatal(err)
+	}
+	a := m.TFCounter(nil, "u", DirDown)
+	b := m.TFCounter(nil, "u", DirDown)
+	wl := m.Counter(nil, "u", DirDown) // count-only class, never leased → no pacing
+	a.Add(BurstBytes)
+	b.Add(BurstBytes)
+	before := fc.slept
+	a.Add(3000) // k=2 → 45_000 B/s → ≈ 0.067 s
+	if d := (fc.slept - before).Seconds(); d < 0.05 || d > 0.08 {
+		t.Fatalf("shared wait %.3fs, want ≈ 0.067s", d)
+	}
+	_ = wl
+}

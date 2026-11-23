@@ -31,6 +31,13 @@
 // allowance per user and the throttle rate. A user whose local remaining
 // allowance drops to zero is throttled on WL inbounds only, with a per-user
 // rate shared fairly between that user's live WL connections.
+//
+// A second class is switched on by `XRAY_WL_TF_INBOUND_RE`: matching inbounds
+// are "free but capped". Their bytes are never charged to the journal, so they
+// do not spend the whitelist allowance, and every link is always paced at the
+// fixed per-user rate `XRAY_WL_TF_RATE_BPS` (10 Mbit/s by default), split
+// fairly between that user's live free-class connections. This lets a CDN line
+// sold as "does not spend gigabytes" be metered by bandwidth, not volume.
 package wlquota
 
 import (
@@ -41,6 +48,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"sort"
 	"strings"
 	"sync"
@@ -54,9 +62,14 @@ const (
 	envStateDir  = "XRAY_WL_STATE_DIR"
 	envInboundRE = "XRAY_WL_INBOUND_RE"
 	envFreeRules = "XRAY_WL_FREE_RULES"
+	// Inbounds that are free of charge but paced at a fixed rate.
+	envTFInboundRE = "XRAY_WL_TF_INBOUND_RE"
+	envTFRateBPS   = "XRAY_WL_TF_RATE_BPS"
 
 	defaultInboundRE = `_CDN_XHTTP$`
 	defaultFreeRules = "wl-ping,wl-monitor,wl-wifi-block"
+	// 10 Mbit/s expressed in bytes per second.
+	defaultTFRateBytesPerSec int64 = 10_000_000 / 8
 
 	JournalName = "usage.jsonl"
 	LockName    = "usage.lock"
@@ -116,6 +129,11 @@ type user struct {
 
 	mu     sync.Mutex
 	active [2]map[*link]time.Time // per direction
+
+	// activeTF tracks the live free-class connections per direction, kept
+	// apart from `active` so their fixed rate is not diluted by WL links and
+	// vice versa.
+	activeTF [2]map[*link]time.Time
 }
 
 func (u *user) remaining() int64 {
@@ -129,10 +147,11 @@ type link struct {
 
 // Manager is the process-wide WL accountant.
 type Manager struct {
-	dir   string
-	re    *regexp.Regexp
-	free  map[string]bool
-	boot  string
+	dir  string
+	re   *regexp.Regexp
+	tfRe *regexp.Regexp
+	free map[string]bool
+	boot string
 	users sync.Map // email → *user
 
 	flushMu sync.Mutex
@@ -140,6 +159,7 @@ type Manager struct {
 	ring    []Entry // journaled entries not yet acknowledged by the policy
 
 	rate       atomic.Int64 // bytes/sec, 0 = no throttling
+	tfRate     atomic.Int64 // bytes/sec for free-class inbounds, 0 = off
 	policyMod  time.Time
 	policyLive atomic.Bool
 
@@ -176,6 +196,17 @@ func Global() *Manager {
 			rules = defaultFreeRules
 		}
 		m.SetFreeRules(rules)
+		if expr := os.Getenv(envTFInboundRE); expr != "" {
+			rate := defaultTFRateBytesPerSec
+			if raw := os.Getenv(envTFRateBPS); raw != "" {
+				if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+					rate = n
+				}
+			}
+			if err := m.SetTFInbounds(expr, rate); err != nil {
+				os.Stderr.WriteString("wlquota: tf inbounds disabled: " + err.Error() + "\n")
+			}
+		}
 		m.Start()
 		global = m
 	})
@@ -281,6 +312,29 @@ func (m *Manager) Boot() string { return m.boot }
 // IsWL reports whether an inbound tag is a whitelist inbound.
 func (m *Manager) IsWL(tag string) bool { return m != nil && tag != "" && m.re.MatchString(tag) }
 
+// SetTFInbounds enables the free-but-capped class: inbound tags matching expr
+// are never charged and are paced at rate bytes/sec per user. A negative or
+// zero rate disables pacing but keeps the class free.
+func (m *Manager) SetTFInbounds(expr string, rate int64) error {
+	re, err := regexp.Compile(expr)
+	if err != nil {
+		return err
+	}
+	m.tfRe = re
+	m.tfRate.Store(rate)
+	return nil
+}
+
+// IsTF reports whether an inbound tag belongs to the free-but-capped class.
+func (m *Manager) IsTF(tag string) bool { return m != nil && m.tfRe != nil && tag != "" && m.tfRe.MatchString(tag) }
+
+// TFCounter is a per-link counter for the free-but-capped class: it feeds the
+// stock counter and paces the link, but its bytes are never added to the WL
+// journal and never spend the allowance.
+func (m *Manager) TFCounter(base stats.Counter, email string, dir int) stats.Counter {
+	return &teeCounter{base: base, m: m, u: m.user(email), dir: dir, l: &link{}, fixedRate: m.tfRate.Load()}
+}
+
 func (m *Manager) user(email string) *user {
 	if v, ok := m.users.Load(email); ok {
 		return v.(*user)
@@ -309,6 +363,9 @@ type teeCounter struct {
 	dir  int
 	l    *link
 	gate *Gate
+	// fixedRate > 0 marks a free-class counter: bytes are paced at this rate
+	// and never charged.
+	fixedRate int64
 }
 
 func (c *teeCounter) Value() int64 {
@@ -331,6 +388,11 @@ func (c *teeCounter) Add(n int64) int64 {
 		r = c.base.Add(n)
 	}
 	if n <= 0 {
+		return r
+	}
+	if c.fixedRate > 0 {
+		// Free-but-capped class: no gate, no journal, no allowance impact.
+		c.m.throttleFixed(c.u, c.l, c.dir, n, c.fixedRate)
 		return r
 	}
 	if c.gate != nil && c.gate.state.Load() != 1 && !c.gate.admit(c.dir, n) {
@@ -379,6 +441,50 @@ func (m *Manager) throttle(u *user, l *link, dir int, n int64) {
 	if active == nil {
 		active = make(map[*link]time.Time)
 		u.active[dir] = active
+	}
+	active[l] = now
+	k := int64(0)
+	for x, t := range active {
+		if now.Sub(t) > ActiveWindow {
+			delete(active, x)
+			continue
+		}
+		k++
+	}
+	u.mu.Unlock()
+
+	share := rate / k
+	if share < 1 {
+		share = 1
+	}
+	burst := time.Duration(BurstBytes * int64(time.Second) / share)
+	cost := time.Duration(n * int64(time.Second) / share)
+
+	l.mu.Lock()
+	if floor := now.Add(-burst); l.next.Before(floor) {
+		l.next = floor
+	}
+	l.next = l.next.Add(cost)
+	wait := l.next.Sub(now)
+	l.mu.Unlock()
+	if wait > 0 {
+		m.sleep(wait)
+	}
+}
+
+// throttleFixed is throttle for the free-but-capped class. It does not depend
+// on the policy or on a lease: every link of the class is paced at rate
+// bytes/sec, shared fairly between the user's live connections in this class.
+func (m *Manager) throttleFixed(u *user, l *link, dir int, n int64, rate int64) {
+	if rate <= 0 || n <= 0 {
+		return
+	}
+	now := m.now()
+	u.mu.Lock()
+	active := u.activeTF[dir]
+	if active == nil {
+		active = make(map[*link]time.Time)
+		u.activeTF[dir] = active
 	}
 	active[l] = now
 	k := int64(0)

@@ -192,6 +192,9 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 			gate = wl.NewGate(user.Email)
 			up = wl.GatedCounter(up, user.Email, wlquota.DirUp, gate)
 			down = wl.GatedCounter(down, user.Email, wlquota.DirDown, gate)
+		} else if tf := tfFor(sessionInbound); tf != nil {
+			up = tf.TFCounter(up, user.Email, wlquota.DirUp)
+			down = tf.TFCounter(down, user.Email, wlquota.DirDown)
 		}
 		if pr := prioFor(sessionInbound); pr != nil {
 			up = pr.Counter(up, user.Email, userprio.DirUp)
@@ -249,6 +252,9 @@ func wrapLink(ctx context.Context, policyManager policy.Manager, statsManager st
 			gate = wl.NewGate(user.Email)
 			up = wl.GatedCounter(up, user.Email, wlquota.DirUp, gate)
 			down = wl.GatedCounter(down, user.Email, wlquota.DirDown, gate)
+		} else if tf := tfFor(sessionInbound); tf != nil {
+			up = tf.TFCounter(up, user.Email, wlquota.DirUp)
+			down = tf.TFCounter(down, user.Email, wlquota.DirDown)
 		}
 		if pr := prioFor(sessionInbound); pr != nil {
 			up = pr.Counter(up, user.Email, userprio.DirUp)
@@ -296,6 +302,21 @@ func wlFor(in *session.Inbound) *wlquota.Manager {
 	}
 	m := wlquota.Global()
 	if m == nil || !m.IsWL(in.Tag) {
+		return nil
+	}
+	in.CanSpliceCopy = 3
+	return m
+}
+
+// tfFor returns the WL accountant when the inbound belongs to the
+// free-but-capped class (CDN lines that do not spend the WL allowance but are
+// paced at a fixed rate). Splice is off for the same reason as wlFor.
+func tfFor(in *session.Inbound) *wlquota.Manager {
+	if in == nil {
+		return nil
+	}
+	m := wlquota.Global()
+	if m == nil || !m.IsTF(in.Tag) {
 		return nil
 	}
 	in.CanSpliceCopy = 3
