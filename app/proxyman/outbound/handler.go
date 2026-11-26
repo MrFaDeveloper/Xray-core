@@ -10,6 +10,7 @@ import (
 	"github.com/xtls/xray-core/common/dice"
 
 	"github.com/xtls/xray-core/app/proxyman"
+	appstats "github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -65,6 +66,7 @@ type Handler struct {
 	udp443          string
 	uplinkCounter   stats.Counter
 	downlinkCounter stats.Counter
+	routeUsers      *appstats.RouteUsers
 }
 
 // NewHandler creates a new Handler based on the given configuration.
@@ -75,6 +77,9 @@ func NewHandler(ctx context.Context, config *core.OutboundHandlerConfig) (outbou
 		tag:             config.Tag,
 		uplinkCounter:   uplinkCounter,
 		downlinkCounter: downlinkCounter,
+	}
+	if manager, ok := v.GetFeature(stats.ManagerType()).(*appstats.Manager); ok {
+		h.routeUsers = manager.CountryRouteUsers(config.Tag)
 	}
 
 	if config.SenderSettings != nil {
@@ -174,6 +179,18 @@ func (h *Handler) Tag() string {
 	return h.tag
 }
 
+func (h *Handler) trackRoute(ctx context.Context) func() func() {
+	if h.routeUsers == nil {
+		return nil
+	}
+	inbound := session.InboundFromContext(ctx)
+	if inbound == nil || inbound.User == nil {
+		return nil
+	}
+	account := inbound.User.Email
+	return func() func() { return h.routeUsers.Open(account) }
+}
+
 // Dispatch implements proxy.Outbound.Dispatch.
 func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 	outbounds := session.OutboundsFromContext(ctx)
@@ -204,6 +221,7 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 		link.Reader = &buf.EndpointOverrideReader{Reader: link.Reader, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
 		link.Writer = &buf.EndpointOverrideWriter{Writer: link.Writer, Dest: ob.Target.Address, OriginalDest: ob.OriginalTarget.Address}
 	}
+	track := h.trackRoute(ctx)
 	if h.mux != nil {
 		test := func(err error) {
 			if err != nil {
@@ -227,15 +245,20 @@ func (h *Handler) Dispatch(ctx context.Context, link *transport.Link) {
 			if !h.xudp.Enabled {
 				goto out
 			}
-			test(h.xudp.Dispatch(ctx, link))
+			test(h.xudp.DispatchTracked(ctx, link, track))
 			return
 		}
 		if h.mux.Enabled {
-			test(h.mux.Dispatch(ctx, link))
+			test(h.mux.DispatchTracked(ctx, link, track))
 			return
 		}
 	}
 out:
+	if track != nil {
+		if closeRoute := track(); closeRoute != nil {
+			defer closeRoute()
+		}
+	}
 	err := h.proxy.Process(ctx, link, h)
 	var errC error
 	if err != nil {

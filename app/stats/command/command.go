@@ -164,6 +164,23 @@ func (s *statsServer) GetUsersStats(ctx context.Context, request *GetUsersStatsR
 func (s *statsServer) QueryStats(ctx context.Context, request *QueryStatsRequest) (*QueryStatsResponse, error) {
 	response := &QueryStatsResponse{}
 
+	if request.Pattern == "routeonline>>>" {
+		if request.Reset_ {
+			return nil, status.Error(codes.InvalidArgument, "country route presence is read-only")
+		}
+		if manager, ok := s.stats.(interface{ CountryRouteSnapshot() map[string][]int64 }); ok {
+			response.Stat = append(response.Stat, &Stat{Name: "routeonline>>>", Value: 1})
+			for tag, accounts := range manager.CountryRouteSnapshot() {
+				name := "routeonline>>>" + tag
+				response.Stat = append(response.Stat, &Stat{Name: name})
+				for _, id := range accounts {
+					response.Stat = append(response.Stat, &Stat{Name: name, Value: id})
+				}
+			}
+		}
+		return response, nil
+	}
+
 	if request.Pattern == "routebytes>>>" {
 		if request.Reset_ {
 			return nil, status.Error(codes.InvalidArgument, "route byte totals are read-only")

@@ -28,12 +28,17 @@ type ClientManager struct {
 }
 
 func (m *ClientManager) Dispatch(ctx context.Context, link *transport.Link) error {
+	return m.DispatchTracked(ctx, link, nil)
+}
+
+// DispatchTracked ties track's close callback to the lifetime of the Mux stream.
+func (m *ClientManager) DispatchTracked(ctx context.Context, link *transport.Link, track func() func()) error {
 	for i := 0; i < 16; i++ {
 		worker, err := m.Picker.PickAvailable()
 		if err != nil {
 			return err
 		}
-		if worker.Dispatch(ctx, link) {
+		if worker.dispatch(ctx, link, track) {
 			return nil
 		}
 	}
@@ -310,12 +315,16 @@ func (m *ClientWorker) IsFull() bool {
 }
 
 func (m *ClientWorker) Dispatch(ctx context.Context, link *transport.Link) bool {
+	return m.dispatch(ctx, link, nil)
+}
+
+func (m *ClientWorker) dispatch(ctx context.Context, link *transport.Link, track func() func()) bool {
 	if m.IsFull() {
 		return false
 	}
 
 	sm := m.sessionManager
-	s := sm.Allocate(&m.strategy, link.Reader, link.Writer)
+	s := sm.allocate(&m.strategy, link.Reader, link.Writer, track)
 	if s == nil {
 		return false
 	}

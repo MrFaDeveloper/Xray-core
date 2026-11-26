@@ -52,6 +52,10 @@ func (m *SessionManager) Count() int {
 }
 
 func (m *SessionManager) Allocate(Strategy *ClientStrategy, input buf.Reader, output buf.Writer) *Session {
+	return m.allocate(Strategy, input, output, nil)
+}
+
+func (m *SessionManager) allocate(Strategy *ClientStrategy, input buf.Reader, output buf.Writer, track func() func()) *Session {
 	m.Lock()
 	defer m.Unlock()
 
@@ -69,6 +73,9 @@ func (m *SessionManager) Allocate(Strategy *ClientStrategy, input buf.Reader, ou
 		ID:     m.count,
 		parent: m,
 		done:   done.New(),
+	}
+	if track != nil {
+		s.onClose = track()
 	}
 	m.sessions[s.ID] = s
 	return s
@@ -164,6 +171,7 @@ type Session struct {
 	transferType protocol.TransferType
 	closed       bool
 	done         *done.Instance
+	onClose      func()
 	XUDP         *XUDP
 }
 
@@ -178,6 +186,9 @@ func (s *Session) Close(locked bool) error {
 		return nil
 	}
 	s.closed = true
+	if s.onClose != nil {
+		s.onClose()
+	}
 	if s.done != nil {
 		s.done.Close()
 	}

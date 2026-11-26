@@ -16,6 +16,8 @@ type Manager struct {
 	onlineMaps map[string]*OnlineMap
 	channels   map[string]*Channel
 	running    bool
+	routeMu    sync.Mutex
+	routeUsers map[string]map[int64]int
 }
 
 // NewManager creates an instance of Statistics Manager.
