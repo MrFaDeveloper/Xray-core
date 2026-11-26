@@ -164,6 +164,21 @@ func (s *statsServer) GetUsersStats(ctx context.Context, request *GetUsersStatsR
 func (s *statsServer) QueryStats(ctx context.Context, request *QueryStatsRequest) (*QueryStatsResponse, error) {
 	response := &QueryStatsResponse{}
 
+	if request.Pattern == "routebytes>>>" {
+		if request.Reset_ {
+			return nil, status.Error(codes.InvalidArgument, "route byte totals are read-only")
+		}
+		s.stats.VisitCounters(func(name string, c feature_stats.Counter) bool {
+			if counter, ok := c.(interface{ RouteTotal() (int64, bool) }); ok {
+				if value, tracked := counter.RouteTotal(); tracked {
+					response.Stat = append(response.Stat, &Stat{Name: name, Value: value})
+				}
+			}
+			return true
+		})
+		return response, nil
+	}
+
 	s.stats.VisitCounters(func(name string, c feature_stats.Counter) bool {
 		if strings.Contains(name, request.Pattern) {
 			var value int64

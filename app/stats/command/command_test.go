@@ -89,3 +89,40 @@ func TestQueryStats(t *testing.T) {
 		t.Error(r)
 	}
 }
+
+func TestQueryRouteBytesPreservesTrafficAcrossOrdinaryResets(t *testing.T) {
+	ctx := context.Background()
+	manager, err := stats.NewManager(ctx, &stats.Config{})
+	common.Must(err)
+	const route = "outbound>>>MAX_COUNTRY_AU>>>traffic>>>uplink"
+	traffic, err := manager.GetOrRegisterCounter(route)
+	common.Must(err)
+	unrelated, err := manager.RegisterCounter("outbound>>>DIRECT>>>traffic>>>uplink")
+	common.Must(err)
+	unrelated.Add(900)
+	s := NewStatsServer(manager)
+	traffic.Add(1400)
+	first, err := s.GetStats(ctx, &GetStatsRequest{Name: route, Reset_: true})
+	common.Must(err)
+	traffic.Add(120)
+	second, err := s.QueryStats(ctx, &QueryStatsRequest{Pattern: "outbound>>>", Reset_: true})
+	common.Must(err)
+	traffic.Add(580)
+	total, err := s.QueryStats(ctx, &QueryStatsRequest{Pattern: "routebytes>>>"})
+	common.Must(err)
+	if got := first.Stat.Value; got != 1400 {
+		t.Errorf("legacy read returned %d, want 1400", got)
+	}
+	if len(second.Stat) != 2 {
+		t.Fatalf("legacy query returned %d stats, want 2", len(second.Stat))
+	}
+	if len(total.Stat) != 1 || total.Stat[0].Name != route || total.Stat[0].Value != 2100 {
+		t.Fatalf("unexpected cumulative traffic: %v", total.Stat)
+	}
+	if _, err := s.QueryStats(ctx, &QueryStatsRequest{Pattern: "routebytes>>>", Reset_: true}); err == nil {
+		t.Fatal("the route total query accepted a reset")
+	}
+	if got := traffic.Value(); got != 580 {
+		t.Errorf("legacy counter changed after reading totals: %d", got)
+	}
+}

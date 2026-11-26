@@ -43,7 +43,7 @@ func (m *Manager) RegisterCounter(name string) (stats.Counter, error) {
 		return nil, errors.New("Counter ", name, " already registered.")
 	}
 	errors.LogDebug(context.Background(), "create new counter ", name)
-	c := new(Counter)
+	c := newCounter(name)
 	m.counters[name] = c
 	return c, nil
 }
@@ -57,7 +57,7 @@ func (m *Manager) GetOrRegisterCounter(name string) (stats.Counter, error) {
 		return c, nil
 	}
 	errors.LogDebug(context.Background(), "create new counter ", name)
-	c := new(Counter)
+	c := newCounter(name)
 	m.counters[name] = c
 	return c, nil
 }
