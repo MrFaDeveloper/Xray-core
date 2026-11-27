@@ -1,12 +1,14 @@
 package dns_test
 
 import (
+	"bytes"
 	"context"
 	"net/url"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	. "github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
@@ -53,7 +55,10 @@ func TestDOHNameServerWithCache(t *testing.T) {
 	})
 	cancel()
 	common.Must(err)
-	if r := cmp.Diff(ips2, ips); r != "" {
+	// DNS resolvers can return the same records in a different order.
+	if r := cmp.Diff(ips2, ips, cmpopts.SortSlices(func(a, b net.IP) bool {
+		return bytes.Compare(a, b) < 0
+	})); r != "" {
 		t.Fatal(r)
 	}
 }
