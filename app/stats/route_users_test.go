@@ -29,3 +29,33 @@ func TestCountryPresenceFollowsOpenStreams(t *testing.T) {
 		t.Fatalf("closed route snapshot: %v, present=%v", users, ok)
 	}
 }
+
+func TestNodeRouteTracksMultipleConnectionsAndBothPaths(t *testing.T) {
+	m, err := NewManager(context.Background(), &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1 := m.OpenNodeRoute("direct", "42")
+	d2 := m.OpenNodeRoute("direct", "42")
+	b := m.OpenNodeRoute("bridge", "42")
+	unknown := m.OpenNodeRoute("other", "43")
+	if m.OpenNodeRoute("bridge", "service") != nil {
+		t.Fatal("non-numeric service accepted")
+	}
+	if len(m.NodeRouteSnapshot()["direct"]) != 1 || len(m.NodeRouteSnapshot()["bridge"]) != 1 {
+		t.Fatal("routes not counted")
+	}
+	d1()
+	d1()
+	if len(m.NodeRouteSnapshot()["direct"]) != 1 {
+		t.Fatal("closed before last connection")
+	}
+	d2()
+	b()
+	unknown()
+	for route, ids := range m.NodeRouteSnapshot() {
+		if len(ids) != 0 {
+			t.Fatalf("%s still open", route)
+		}
+	}
+}

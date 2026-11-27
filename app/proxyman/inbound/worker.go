@@ -11,6 +11,7 @@ import (
 	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/routepresence"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal/done"
@@ -108,12 +109,19 @@ func (w *tcpWorker) callback(conn stat.Connection) {
 			WriteCounter: w.downlinkCounter,
 		}
 	}
+	nodeRoute := "unknown"
+	if _, ok := w.proxy.(*hysteria_proxy.Server); ok {
+		nodeRoute = routepresence.PeerRoute(conn.RemoteAddr(), routepresence.BridgeIP())
+	} else if source, ok := stat.TryUnwrapStatsConn(conn).(interface{ RoutePresence() string }); ok {
+		nodeRoute = source.RoutePresence()
+	}
 	ctx = session.ContextWithInbound(ctx, &session.Inbound{
-		Source:  net.DestinationFromAddr(conn.RemoteAddr()),
-		Local:   net.DestinationFromAddr(conn.LocalAddr()),
-		Gateway: net.TCPDestination(w.address, w.port),
-		Tag:     w.tag,
-		Conn:    conn,
+		NodeRoute: nodeRoute,
+		Source:    net.DestinationFromAddr(conn.RemoteAddr()),
+		Local:     net.DestinationFromAddr(conn.LocalAddr()),
+		Gateway:   net.TCPDestination(w.address, w.port),
+		Tag:       w.tag,
+		Conn:      conn,
 	})
 
 	content := new(session.Content)

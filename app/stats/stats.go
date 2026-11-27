@@ -11,13 +11,14 @@ import (
 
 // Manager is an implementation of stats.Manager.
 type Manager struct {
-	access     sync.RWMutex
-	counters   map[string]*Counter
-	onlineMaps map[string]*OnlineMap
-	channels   map[string]*Channel
-	running    bool
-	routeMu    sync.Mutex
-	routeUsers map[string]map[int64]int
+	access         sync.RWMutex
+	counters       map[string]*Counter
+	onlineMaps     map[string]*OnlineMap
+	channels       map[string]*Channel
+	running        bool
+	routeMu        sync.Mutex
+	routeUsers     map[string]map[int64]int
+	nodeRouteUsers map[string]map[int64]int
 }
 
 // NewManager creates an instance of Statistics Manager.

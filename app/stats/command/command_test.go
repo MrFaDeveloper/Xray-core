@@ -126,3 +126,28 @@ func TestQueryRouteBytesPreservesTrafficAcrossOrdinaryResets(t *testing.T) {
 		t.Errorf("legacy counter changed after reading totals: %d", got)
 	}
 }
+
+func TestNodePresenceReturnsOnlyAccountIDsAndIsReadOnly(t *testing.T) {
+	manager, err := stats.NewManager(context.Background(), &stats.Config{})
+	common.Must(err)
+	closeDirect := manager.OpenNodeRoute("direct", "123")
+	closeBridge := manager.OpenNodeRoute("bridge", "123")
+	defer closeDirect()
+	defer closeBridge()
+	server := NewStatsServer(manager)
+	response, err := server.QueryStats(context.Background(), &QueryStatsRequest{Pattern: "nodepresence>>>"})
+	common.Must(err)
+	seen := map[string]map[int64]bool{}
+	for _, stat := range response.Stat {
+		if seen[stat.Name] == nil {
+			seen[stat.Name] = make(map[int64]bool)
+		}
+		seen[stat.Name][stat.Value] = true
+	}
+	if !seen["nodepresence>>>"][1] || !seen["nodepresence>>>direct"][123] || !seen["nodepresence>>>bridge"][123] || !seen["nodepresence>>>unknown"][0] {
+		t.Fatalf("incomplete node snapshot: %v", seen)
+	}
+	if _, err := server.QueryStats(context.Background(), &QueryStatsRequest{Pattern: "nodepresence>>>", Reset_: true}); err == nil {
+		t.Fatal("node presence must not be reset")
+	}
+}

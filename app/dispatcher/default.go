@@ -24,6 +24,7 @@ import (
 	routing_session "github.com/xtls/xray-core/features/routing/session"
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/transport"
+	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/pipe"
 )
 
@@ -179,6 +180,7 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 
 	var gate *wlquota.Gate
 	if user != nil && len(user.Email) > 0 {
+		trackNodeRoute(ctx, d.stats, user.Email, sessionInbound)
 		p := d.policy.ForLevel(user.Level)
 		wl := wlFor(sessionInbound)
 		var up, down stats.Counter
@@ -239,6 +241,7 @@ func wrapLink(ctx context.Context, policyManager policy.Manager, statsManager st
 
 	var gate *wlquota.Gate
 	if user != nil && len(user.Email) > 0 {
+		trackNodeRoute(ctx, statsManager, user.Email, sessionInbound)
 		p := policyManager.ForLevel(user.Level)
 		wl := wlFor(sessionInbound)
 		var up, down stats.Counter
@@ -362,6 +365,27 @@ func trackOnlineIP(ctx context.Context, sm stats.Manager, email, ip string) {
 	if om, _ := sm.GetOrRegisterOnlineMap(name); om != nil {
 		om.AddIP(ip)
 		context.AfterFunc(ctx, func() { om.RemoveIP(ip) })
+	}
+}
+
+func trackNodeRoute(ctx context.Context, sm stats.Manager, email string, inbound *session.Inbound) {
+	if manager, ok := sm.(interface{ OpenNodeRoute(string, string) func() }); ok {
+		if source, ok := stat.TryUnwrapStatsConn(inbound.Conn).(interface {
+			SubscribeRoute(func(string, bool)) func()
+		}); ok {
+			opened := make(map[string]func())
+			unsubscribe := source.SubscribeRoute(func(route string, active bool) {
+				if active {
+					opened[route] = manager.OpenNodeRoute(route, email)
+				} else if close := opened[route]; close != nil {
+					close()
+					delete(opened, route)
+				}
+			})
+			context.AfterFunc(ctx, unsubscribe)
+		} else if close := manager.OpenNodeRoute(inbound.NodeRoute, email); close != nil {
+			context.AfterFunc(ctx, close)
+		}
 	}
 }
 

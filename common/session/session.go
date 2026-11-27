@@ -35,6 +35,8 @@ func ExportIDToError(ctx context.Context) errors.ExportOption {
 
 // Inbound is the metadata of an inbound connection.
 type Inbound struct {
+	// NodeRoute is an independently verified path marker; empty means unknown.
+	NodeRoute string
 	// Source address of the inbound connection.
 	Source net.Destination
 	// Local address of the inbound connection.

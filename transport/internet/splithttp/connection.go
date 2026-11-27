@@ -3,19 +3,35 @@ package splithttp
 import (
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/xtls/xray-core/common/buf"
 )
 
 type splitConn struct {
-	writer     io.WriteCloser
-	reader     io.ReadCloser
-	remoteAddr net.Addr
-	localAddr  net.Addr
-	onClose    func()
+	writer        io.WriteCloser
+	reader        io.ReadCloser
+	remoteAddr    net.Addr
+	routePresence string
+	routes        *routeState
+	localAddr     net.Addr
+	onClose       func()
 
 	readState buf.BatchReadState
+}
+
+// RoutePresence is set only for a request received from the trusted local proxy.
+func (c *splitConn) RoutePresence() string { return c.routePresence }
+
+// SubscribeRoute follows every currently open HTTP leg of this session.
+func (c *splitConn) SubscribeRoute(listener func(string, bool)) func() {
+	if c.routes != nil {
+		return c.routes.subscribe(listener)
+	}
+	listener(c.routePresence, true)
+	var once sync.Once
+	return func() { once.Do(func() { listener(c.routePresence, false) }) }
 }
 
 func (c *splitConn) Write(b []byte) (int, error) {

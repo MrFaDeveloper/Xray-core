@@ -26,6 +26,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/platform"
 	http_proto "github.com/xtls/xray-core/common/protocol/http"
+	"github.com/xtls/xray-core/common/routepresence"
 	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
@@ -49,6 +50,7 @@ type requestHandler struct {
 
 type httpSession struct {
 	uploadQueue *uploadQueue
+	routes      routeState
 	// for as long as the GET request is not opened by the client, this will be
 	// open ("undone"), and the session may be expired within a certain TTL.
 	// after the client connects, this becomes "done" and the session lives as
@@ -167,6 +169,8 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			Port: 0,
 		}
 	}
+	route := routepresence.TrustedProxyRoute(remoteAddr, request.Header.Values("X-DropConnect-Route"),
+		request.Header.Values("X-DropConnect-Route-Auth"))
 	if request.ProtoMajor == 3 {
 		remoteAddr = &net.UDPAddr{
 			IP:   remoteAddr.(*net.TCPAddr).IP,
@@ -182,6 +186,8 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	var currentSession *httpSession
 	if sessionId != "" {
 		currentSession = h.upsertSession(sessionId)
+		releaseRoute := currentSession.routes.acquire(route)
+		defer releaseRoute()
 	}
 	scMaxEachPostBytes := int(h.ln.config.GetNormalizedScMaxEachPostBytes().To)
 	isUplinkRequest := false
@@ -398,13 +404,15 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			localAddr = la
 		}
 		conn := splitConn{
-			writer:     httpSC,
-			reader:     httpSC,
-			remoteAddr: remoteAddr,
-			localAddr:  localAddr,
+			writer:        httpSC,
+			reader:        httpSC,
+			remoteAddr:    remoteAddr,
+			routePresence: route,
+			localAddr:     localAddr,
 		}
 		if sessionId != "" { // if not stream-one
 			conn.reader = currentSession.uploadQueue
+			conn.routes = &currentSession.routes
 		}
 		if shape, err := h.shapingPolicy.current(); shape != nil {
 			httpSC.shaping = &downloadShapeState{config: *shape}

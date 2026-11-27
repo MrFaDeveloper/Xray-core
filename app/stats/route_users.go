@@ -1,6 +1,9 @@
 package stats
 
-import "strconv"
+import (
+	"strconv"
+	"sync"
+)
 
 // RouteUsers accounts for the lifetime of the logical user streams on a country outbound.
 type RouteUsers struct {
@@ -58,4 +61,50 @@ func (m *Manager) CountryRouteSnapshot() map[string][]int64 {
 		snapshot[tag] = accounts
 	}
 	return snapshot
+}
+
+// OpenNodeRoute counts one authenticated logical connection until its context closes.
+func (m *Manager) OpenNodeRoute(route, account string) func() {
+	id, err := strconv.ParseInt(account, 10, 64)
+	if err != nil || id <= 0 {
+		return nil
+	}
+	if route != "direct" && route != "bridge" {
+		route = "unknown"
+	}
+	m.routeMu.Lock()
+	if m.nodeRouteUsers == nil {
+		m.nodeRouteUsers = make(map[string]map[int64]int)
+	}
+	if m.nodeRouteUsers[route] == nil {
+		m.nodeRouteUsers[route] = make(map[int64]int)
+	}
+	m.nodeRouteUsers[route][id]++
+	m.routeMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.routeMu.Lock()
+			defer m.routeMu.Unlock()
+			users := m.nodeRouteUsers[route]
+			if users[id] <= 1 {
+				delete(users, id)
+			} else {
+				users[id]--
+			}
+		})
+	}
+}
+
+// NodeRouteSnapshot returns account IDs only, including empty and unknown routes.
+func (m *Manager) NodeRouteSnapshot() map[string][]int64 {
+	m.routeMu.Lock()
+	defer m.routeMu.Unlock()
+	result := map[string][]int64{"direct": {}, "bridge": {}, "unknown": {}}
+	for route, users := range m.nodeRouteUsers {
+		for id := range users {
+			result[route] = append(result[route], id)
+		}
+	}
+	return result
 }
