@@ -7,6 +7,7 @@ import (
 	"io"
 	stdnet "net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -45,21 +46,49 @@ func TestEgressPolicyVLESS(t *testing.T) {
 		sum := sha256.Sum256(b)
 		return map[string]any{"sha256": hex.EncodeToString(sum[:]), "bytes": len(b)}
 	}
-	policy, err := json.Marshal(map[string]any{
+	document := map[string]any{
 		"schema": "dropconnect.server-policy.v1", "default": "proxy", "order": []string{"block", "proxy", "direct"},
 		"geodata":    map[string]any{"geoip": info(geoip), "geosite": info(geosite)},
 		"categories": map[string]any{"block": map[string]any{}, "proxy": map[string]any{"geosite": []string{"proxy"}}, "direct": map[string]any{"geoip": []string{"direct"}, "geosite": []string{"direct"}}},
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	for name, content := range map[string][]byte{"server-policy.json": policy, "geoip.dat": geoip, "geosite.dat": geosite} {
-		if err := os.WriteFile(filepath.Join(dir, name), content, 0600); err != nil {
+	writeBundle := func(name, hash string, ipData []byte) string {
+		t.Helper()
+		bundle := filepath.Join(dir, name)
+		if err := os.Mkdir(bundle, 0700); err != nil {
+			t.Fatal(err)
+		}
+		document["sourcePolicySha256"] = hash
+		policy, err := json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range map[string][]byte{"server-policy.json": policy, "geoip.dat": ipData, "geosite.dat": geosite} {
+			if err := os.WriteFile(filepath.Join(bundle, name), content, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return bundle
+	}
+	original := writeBundle("original", "first", geoip)
+	document["categories"].(map[string]any)["block"] = map[string]any{"geosite": []string{"proxy"}}
+	updated := writeBundle("updated", "second", geoip)
+	corrupt := writeBundle("corrupt", "third", []byte("corrupt geoip"))
+	current := filepath.Join(dir, "current")
+	statusFile := filepath.Join(dir, "status.json")
+	selectBundle := func(bundle string) {
+		t.Helper()
+		next := filepath.Join(dir, ".current-next")
+		if err := os.Symlink(bundle, next); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(next, current); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("XRAY_EGRESS_POLICY_DIR", dir)
+	selectBundle(original)
+	t.Setenv("XRAY_EGRESS_POLICY_DIR", current)
+	t.Setenv("XRAY_EGRESS_STATUS_FILE", statusFile)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -114,27 +143,37 @@ func TestEgressPolicyVLESS(t *testing.T) {
 	}
 	allowPort, denyPort, ipPort := tcp.PickPort(), tcp.PickPort(), tcp.PickPort()
 	allowUDP, denyUDP := tcp.PickPort(), tcp.PickPort()
-	servers, err := InitializeServerConfigs(serverConfig, client(net.DomainAddress("allow.test"), allowPort, net.Network_TCP, destPort), client(net.DomainAddress("deny.test"), denyPort, net.Network_TCP, destPort), client(net.LocalHostIP, ipPort, net.Network_TCP, destPort), client(net.DomainAddress("allow.test"), allowUDP, net.Network_UDP, udpDestPort), client(net.LocalHostIP, denyUDP, net.Network_UDP, udpDestPort))
+	server, err := InitializeServerConfig(serverConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer CloseAllServers([]*exec.Cmd{server})
+	t.Setenv("XRAY_EGRESS_POLICY_DIR", "")
+	t.Setenv("XRAY_EGRESS_STATUS_FILE", "")
+	servers, err := InitializeServerConfigs(client(net.DomainAddress("allow.test"), allowPort, net.Network_TCP, destPort), client(net.DomainAddress("deny.test"), denyPort, net.Network_TCP, destPort), client(net.LocalHostIP, ipPort, net.Network_TCP, destPort), client(net.DomainAddress("allow.test"), allowUDP, net.Network_UDP, udpDestPort), client(net.LocalHostIP, denyUDP, net.Network_UDP, udpDestPort))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer CloseAllServers(servers)
+	exchange := func(conn stdnet.Conn) error {
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := conn.Write([]byte("probe")); err != nil {
+			return err
+		}
+		response := make([]byte, 5)
+		_, err := io.ReadFull(conn, response)
+		if err == nil && string(response) != "probe" {
+			t.Errorf("unexpected response %q", response)
+		}
+		return err
+	}
 	request := func(port net.Port) error {
 		conn, err := stdnet.DialTimeout("tcp", net.TCPDestination(net.LocalHostIP, port).NetAddr(), time.Second)
 		if err != nil {
 			return err
 		}
 		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-		if _, err = conn.Write([]byte("probe")); err != nil {
-			return err
-		}
-		response := make([]byte, 5)
-		_, err = io.ReadFull(conn, response)
-		if err == nil && string(response) != "probe" {
-			t.Errorf("unexpected response %q", response)
-		}
-		return err
+		return exchange(conn)
 	}
 	if err := request(allowPort); err != nil {
 		t.Fatalf("proxy exception failed: %v", err)
@@ -172,5 +211,66 @@ func TestEgressPolicyVLESS(t *testing.T) {
 	}
 	if received.Load() != beforeUDP {
 		t.Fatal("blocked UDP destination received a packet")
+	}
+
+	type policyStatus struct {
+		PID       int    `json:"pid"`
+		Instance  string `json:"instanceStartedAt"`
+		Bundle    string `json:"policyBundle"`
+		Hash      string `json:"policySha256"`
+		HotReload bool   `json:"hotReload"`
+	}
+	waitForBundle := func(bundle, hash string) policyStatus {
+		t.Helper()
+		var status policyStatus
+		deadline := time.Now().Add(25 * time.Second)
+		for time.Now().Before(deadline) {
+			data, err := os.ReadFile(statusFile)
+			if err == nil && json.Unmarshal(data, &status) == nil &&
+				status.Bundle == bundle && status.Hash == hash {
+				if status.PID != server.Process.Pid || status.Instance == "" || !status.HotReload {
+					t.Fatalf("unexpected Xray process status: %+v", status)
+				}
+				return status
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatalf("Xray did not confirm bundle %q, last status: %+v", bundle, status)
+		return status
+	}
+	first := waitForBundle("original", "first")
+	held, err := stdnet.DialTimeout("tcp", net.TCPDestination(net.LocalHostIP, allowPort).NetAddr(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if err := exchange(held); err != nil {
+		t.Fatal(err)
+	}
+	selectBundle(updated)
+	if next := waitForBundle("updated", "second"); next.Instance != first.Instance {
+		t.Fatal("Xray instance changed on reload")
+	}
+	if err := exchange(held); err != nil {
+		t.Fatalf("established TCP connection failed after the update: %v", err)
+	}
+	if err := request(allowPort); err == nil {
+		t.Fatal("new TCP connection bypassed the updated policy")
+	}
+	selectBundle(corrupt)
+	time.Sleep(11 * time.Second)
+	waitForBundle("updated", "second")
+	if err := request(allowPort); err == nil {
+		t.Fatal("corrupt bundle disabled the last valid policy")
+	}
+	selectBundle(original)
+	if next := waitForBundle("original", "first"); next.Instance != first.Instance {
+		t.Fatal("Xray instance changed on rollback")
+	}
+	if err := exchange(held); err != nil {
+		t.Fatalf("established TCP connection failed after rollback: %v", err)
+	}
+	if err := request(allowPort); err != nil {
+		t.Fatalf("rollback did not restore access: %v", err)
 	}
 }
