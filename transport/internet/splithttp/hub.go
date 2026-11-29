@@ -705,6 +705,7 @@ var (
 
 func h2ServerConfig() *http.HTTP2Config {
 	return &http.HTTP2Config{
+		MaxConcurrentStreams:          8,
 		MaxReceiveBufferPerStream:     h2StreamWindow,
 		MaxReceiveBufferPerConnection: max(h2ConnWindow, h2StreamWindow),
 	}
