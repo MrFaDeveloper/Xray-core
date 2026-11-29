@@ -97,3 +97,32 @@ func BenchmarkCertificateIssuing(b *testing.B) {
 		tlsConfig.Certificates = tlsConfig.Certificates[:lenCerts]
 	}
 }
+
+func TestListenerCertificateRoots(t *testing.T) {
+	ct, _ := cert.MustGenerate(nil, cert.CommonName("bench.example.com"))
+	entry := ParseCertificate(ct)
+	entry.OneTimeLoading = true
+	c := &Config{Certificate: []*Certificate{entry}}
+	listener := c.GetServerTLSConfig(WithNextProto("h3"))
+	if listener.RootCAs != nil || len(listener.NextProtos) != 1 || listener.NextProtos[0] != "h3" {
+		t.Fatal("unexpected listener TLS configuration")
+	}
+	if got, err := listener.GetCertificate(&gotls.ClientHelloInfo{ServerName: "bench.example.com"}); err != nil || got == nil {
+		t.Fatalf("listener certificate: %v", err)
+	}
+	if c.GetTLSConfig().RootCAs == nil {
+		t.Fatal("client must retain configured roots")
+	}
+	for _, config := range []*Config{
+		{Certificate: []*Certificate{entry}, DisableSystemRoot: true},
+		{Certificate: []*Certificate{entry}, UseSystemCa: true},
+		{Certificate: []*Certificate{entry}, VerifyPeerCertByName: []string{"bench.example.com"}},
+		{Certificate: []*Certificate{entry}, PinnedPeerCertSha256: [][]byte{make([]byte, 32)}},
+		{Certificate: []*Certificate{{Usage: Certificate_AUTHORITY_VERIFY, Certificate: entry.Certificate}}},
+	} {
+		a, b := config.GetTLSConfig(), config.GetServerTLSConfig()
+		if a.RootCAs == nil || b.RootCAs == nil || !a.RootCAs.Equal(b.RootCAs) {
+			t.Fatal("explicit verification policy must retain the same roots")
+		}
+	}
+}

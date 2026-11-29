@@ -631,7 +631,7 @@ func ListenXH(ctx context.Context, address net.Address, port net.Port, streamSet
 	// tcp/unix (h1/h2)
 	if l.listener != nil {
 		if config := tls.ConfigFromStreamSettings(streamSettings); config != nil {
-			if tlsConfig := config.GetTLSConfig(); tlsConfig != nil {
+			if tlsConfig := config.GetServerTLSConfig(); tlsConfig != nil {
 				l.listener = gotls.NewListener(l.listener, tlsConfig)
 			}
 		}
@@ -715,7 +715,7 @@ func getTLSConfig(streamSettings *internet.MemoryStreamConfig) *gotls.Config {
 	if config == nil {
 		return &gotls.Config{}
 	}
-	return config.GetTLSConfig()
+	return config.GetServerTLSConfig()
 }
 
 func init() {
