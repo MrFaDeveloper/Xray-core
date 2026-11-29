@@ -128,3 +128,22 @@ func TestParseProfile(t *testing.T) {
 	_, err = ParseProfile("turbo")
 	require.EqualError(t, err, `unsupported BBR profile "turbo"`)
 }
+
+func TestSendHistoryGrowsAcrossWindowAfterAcknowledgements(t *testing.T) {
+	history := newPacketNumberIndexedQueue[congestion.PacketNumber](defaultConnectionStateMapQueueSize)
+	for n := congestion.PacketNumber(0); n < initialCongestionWindowPackets; n++ {
+		require.True(t, history.Emplace(n, &n))
+	}
+	const firstPending = initialCongestionWindowPackets / 2
+	history.RemoveUpTo(firstPending)
+	const last = 512
+	for n := congestion.PacketNumber(initialCongestionWindowPackets); n <= last; n++ {
+		require.True(t, history.Emplace(n, &n))
+	}
+	require.Nil(t, history.GetEntry(firstPending-1))
+	require.Equal(t, last-firstPending+1, history.NumberOfPresentEntries())
+	for n := congestion.PacketNumber(firstPending); n <= last; n++ {
+		require.NotNil(t, history.GetEntry(n))
+		require.Equal(t, n, *history.GetEntry(n))
+	}
+}
