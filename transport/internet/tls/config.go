@@ -392,27 +392,6 @@ func (c *Config) GetTLSConfig(opts ...Option) *tls.Config {
 		errors.LogErrorInner(context.Background(), err, "failed to load system root certificate")
 	}
 
-	return c.buildTLSConfig(root, opts...)
-}
-
-// GetServerTLSConfig builds a listener configuration. A listener that only
-// presents a certificate does not verify a remote server's certificate chain.
-func (c *Config) GetServerTLSConfig(opts ...Option) *tls.Config {
-	if c == nil {
-		return c.buildTLSConfig(nil, opts...)
-	}
-	if c.DisableSystemRoot || c.UseSystemCa || len(c.PinnedPeerCertSha256) != 0 || len(c.VerifyPeerCertByName) != 0 {
-		return c.GetTLSConfig(opts...)
-	}
-	for _, cert := range c.Certificate {
-		if cert.Usage != Certificate_ENCIPHERMENT {
-			return c.GetTLSConfig(opts...)
-		}
-	}
-	return c.buildTLSConfig(nil, opts...)
-}
-
-func (c *Config) buildTLSConfig(root *x509.CertPool, opts ...Option) *tls.Config {
 	if c == nil {
 		return &tls.Config{
 			ClientSessionCache:     globalSessionCache,
