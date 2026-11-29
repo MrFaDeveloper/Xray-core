@@ -9,9 +9,8 @@ import (
 )
 
 const (
-	infRTT = time.Duration(math.MaxInt64)
-	// The ring doubles when packets in flight exceed its initial capacity.
-	defaultConnectionStateMapQueueSize = initialCongestionWindowPackets
+	infRTT                             = time.Duration(math.MaxInt64)
+	defaultConnectionStateMapQueueSize = 256
 	defaultCandidatesBufferSize        = 256
 )
 
