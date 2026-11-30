@@ -17,6 +17,7 @@ import (
 )
 
 type interConn struct {
+	idle   *applicationIdle
 	stream *quic.Stream
 	local  net.Addr
 	remote net.Addr
@@ -77,6 +78,8 @@ func (*interConn) PrefersBatchReads() {}
 func (c *interConn) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.idle.closeStream()
+	c.idle = nil
 	select {
 	case c.lock <- struct{}{}:
 		defer c.unlock()
@@ -188,6 +191,7 @@ func (c *InterConn) SetWriteDeadline(t time.Time) error {
 }
 
 type udpSessionManager struct {
+	idle *applicationIdle
 	sync.RWMutex
 
 	conn   *quic.Conn
@@ -205,6 +209,7 @@ func (m *udpSessionManager) close(udpConn *InterConn) {
 		udpConn.closed = true
 		close(udpConn.ch)
 		delete(m.m, udpConn.id)
+		m.idle.closeStream()
 	}
 }
 
@@ -323,6 +328,7 @@ func (m *udpSessionManager) feed(id uint32, d []byte) {
 			m.close(udpConn)
 			m.Unlock()
 		}
+		m.idle.open()
 		udpConn.user = m.user
 		m.m[id] = udpConn
 		m.addConn(udpConn)
