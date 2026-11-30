@@ -38,6 +38,7 @@ type httpHandler struct {
 	addConn     internet.ConnHandler
 	conn        *quic.Conn
 
+	idle *applicationIdle
 	auth bool
 	user *protocol.MemoryUser
 
@@ -107,6 +108,7 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 					m:    make(map[uint32]*InterConn),
 
 					addConn:        h.addConn,
+					idle:           h.idle,
 					udpIdleTimeout: time.Duration(h.config.UdpIdleTimeout) * time.Second,
 					user:           h.user,
 				}
@@ -125,6 +127,8 @@ func (h *httpHandler) AuthHTTP(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (h *httpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.idle.open()
+	defer h.idle.closeStream()
 	if h.AuthHTTP(w, r) {
 		return
 	}
@@ -149,7 +153,10 @@ func (h *httpHandler) configureMasqueradeCongestion() {
 }
 
 func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, err error) (bool, error) {
-	if err != nil || !h.auth {
+	h.Lock()
+	authed, user := h.auth, h.user
+	h.Unlock()
+	if err != nil || !authed {
 		return false, nil
 	}
 
@@ -159,12 +166,14 @@ func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, 
 			return false, err
 		}
 
+		h.idle.open()
 		h.addConn(&interConn{
+			idle:   h.idle,
 			stream: stream,
 			local:  h.conn.LocalAddr(),
 			remote: h.conn.RemoteAddr(),
 
-			user: h.user,
+			user: user,
 			lock: make(chan struct{}, 1),
 		})
 		return true, nil
@@ -208,6 +217,10 @@ func (l *Listener) newHTTPHandler(conn *quic.Conn) *httpHandler {
 
 func (l *Listener) handleClient(conn *quic.Conn) {
 	handler := l.newHTTPHandler(conn)
+	handler.idle = newApplicationIdle(conn.Config().MaxIdleTimeout, func() {
+		_ = conn.CloseWithError(closeErrCodeOK, "idle")
+	})
+	defer handler.idle.stop()
 	h3s := http3.Server{
 		Handler:          handler,
 		StreamDispatcher: handler.StreamDispatcher,
@@ -361,6 +374,10 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 	}
 	if quicParams.MaxIdleTimeout == 0 {
 		quicConfig.MaxIdleTimeout = 30 * time.Second
+	}
+	quicConfig.KeepAlivePeriod = time.Duration(quicParams.KeepAlivePeriod) * time.Second
+	if quicConfig.KeepAlivePeriod == 0 {
+		quicConfig.KeepAlivePeriod = min(10*time.Second, quicConfig.MaxIdleTimeout/3)
 	}
 	if quicParams.MaxIncomingStreams == 0 {
 		quicConfig.MaxIncomingStreams = 1024
