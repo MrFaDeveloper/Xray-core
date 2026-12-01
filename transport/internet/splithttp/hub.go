@@ -32,7 +32,6 @@ import (
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
 	"github.com/xtls/xray-core/transport/internet/reality"
-	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
@@ -423,7 +422,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			errors.LogWarning(context.Background(), "XHTTP shaping retained previous policy: ", err)
 		}
 
-		h.ln.addConn(stat.Connection(&conn))
+		h.ln.addConn(&serverSplitConn{splitConn: &conn, stream: httpSC})
 
 		// "A ResponseWriter may not be used after [Handler.ServeHTTP] has returned."
 		select {
@@ -437,6 +436,20 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		errors.LogInfo(context.Background(), "unsupported method: ", request.Method)
 		writer.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+// A server request can wait on a different HTTP request for its uplink.
+// Completing the handler wakes both legs through the existing Close path.
+type serverSplitConn struct {
+	*splitConn
+	stream *httpServerConn
+}
+
+// StartHandshakeTimeout returns a function that reports whether the handshake
+// finished before the timeout claimed the stream.
+func (c *serverSplitConn) StartHandshakeTimeout(timeout time.Duration) func() bool {
+	timer := time.AfterFunc(timeout, func() { c.stream.Instance.Close() })
+	return timer.Stop
 }
 
 type httpServerConn struct {

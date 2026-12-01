@@ -6,6 +6,7 @@ import (
 	gotls "crypto/tls"
 	"encoding/base64"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -268,6 +269,14 @@ func (*Handler) Network() []net.Network {
 // Process implements proxy.Inbound.Process().
 func (h *Handler) Process(ctx context.Context, network net.Network, connection stat.Connection, dispatch routing.Dispatcher) error {
 	iConn := stat.TryUnwrapStatsConn(connection)
+	sessionPolicy := h.policyManager.ForLevel(0)
+	stopHandshakeTimeout := func() bool { return true }
+	if transport, ok := iConn.(interface {
+		StartHandshakeTimeout(time.Duration) func() bool
+	}); ok {
+		stopHandshakeTimeout = transport.StartHandshakeTimeout(sessionPolicy.Timeouts.Handshake)
+		defer stopHandshakeTimeout()
+	}
 
 	if h.decryption != nil {
 		var err error
@@ -276,7 +285,6 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		}
 	}
 
-	sessionPolicy := h.policyManager.ForLevel(0)
 	if err := connection.SetReadDeadline(time.Now().Add(sessionPolicy.Timeouts.Handshake)); err != nil {
 		return errors.New("unable to set read deadline").Base(err)
 	}
@@ -306,6 +314,9 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		err = errors.New("fallback directly")
 	} else {
 		userSentID, request, requestAddons, isfb, err = encoding.DecodeRequestHeader(isfb, first, reader, h.validator)
+	}
+	if !stopHandshakeTimeout() {
+		return os.ErrDeadlineExceeded
 	}
 
 	if err != nil {
