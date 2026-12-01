@@ -47,9 +47,10 @@ func TestXHTTPHandshakeDeadline(t *testing.T) {
 	}
 
 	client := &http.Client{Timeout: 5 * handshake}
-	for _, partial := range []bool{false, true} {
-		t.Run(fmt.Sprintf("partial=%t", partial), func(t *testing.T) {
-			url := fmt.Sprintf("http://127.0.0.1:%d/plain/%s", port, newUUID())
+	for _, mode := range []string{"download-only", "packet-up", "stream-up"} {
+		t.Run(mode, func(t *testing.T) {
+			path := "/plain/" + newUUID()
+			url := fmt.Sprintf("http://127.0.0.1:%d%s", port, path)
 			query := "?x_padding=" + strings.Repeat("X", 120)
 			download, err := client.Get(url + query)
 			if err != nil {
@@ -59,7 +60,9 @@ func TestXHTTPHandshakeDeadline(t *testing.T) {
 			if download.StatusCode != http.StatusOK {
 				t.Fatalf("download status = %d", download.StatusCode)
 			}
-			if partial {
+			var upload net.Conn
+			switch mode {
+			case "packet-up":
 				post, err := client.Post(url+"/0"+query, "application/octet-stream", bytes.NewReader([]byte{0}))
 				if err != nil {
 					t.Fatal(err)
@@ -68,9 +71,26 @@ func TestXHTTPHandshakeDeadline(t *testing.T) {
 				if post.StatusCode != http.StatusOK {
 					t.Fatalf("upload status = %d", post.StatusCode)
 				}
+			case "stream-up":
+				upload, err = net.DialTCP("tcp", nil, &net.TCPAddr{IP: []byte{127, 0, 0, 1}, Port: int(port)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer upload.Close()
+				if _, err := fmt.Fprintf(upload, "POST %s HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n\x00\r\n", path+query); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err := download.Body.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 				t.Fatalf("incomplete handshake was not closed by the server: %v", err)
+			}
+			if upload != nil {
+				if err := upload.SetReadDeadline(time.Now().Add(2 * handshake)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.ReadAll(upload); err != nil {
+					t.Fatalf("incomplete upload was not closed by the server: %v", err)
+				}
 			}
 		})
 	}

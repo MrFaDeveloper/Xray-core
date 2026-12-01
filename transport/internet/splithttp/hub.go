@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apernet/quic-go"
@@ -48,8 +49,9 @@ type requestHandler struct {
 }
 
 type httpSession struct {
-	uploadQueue *uploadQueue
-	routes      routeState
+	uploadQueue      *uploadQueue
+	routes           routeState
+	handshakeExpired atomic.Bool
 	// for as long as the GET request is not opened by the client, this will be
 	// open ("undone"), and the session may be expired within a certain TTL.
 	// after the client connects, this becomes "done" and the session lives as
@@ -240,6 +242,10 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 				case <-httpSC.Wait():
 				}
 			}
+			if currentSession.handshakeExpired.Load() {
+				// Stop net/http from waiting for the rest of an unfinished upload.
+				_ = http.NewResponseController(writer).SetReadDeadline(time.Now())
+			}
 			httpSC.Close()
 			return
 		}
@@ -409,9 +415,13 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			routePresence: route,
 			localAddr:     localAddr,
 		}
+		var handshakeExpired *atomic.Bool
 		if sessionId != "" { // if not stream-one
 			conn.reader = currentSession.uploadQueue
 			conn.routes = &currentSession.routes
+			handshakeExpired = &currentSession.handshakeExpired
+		} else {
+			handshakeExpired = new(atomic.Bool)
 		}
 		if shape, err := h.shapingPolicy.current(); shape != nil {
 			httpSC.shaping = &downloadShapeState{config: *shape}
@@ -422,7 +432,11 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			errors.LogWarning(context.Background(), "XHTTP shaping retained previous policy: ", err)
 		}
 
-		h.ln.addConn(&serverSplitConn{splitConn: &conn, stream: httpSC})
+		h.ln.addConn(&serverSplitConn{
+			splitConn:        &conn,
+			stream:           httpSC,
+			handshakeExpired: handshakeExpired,
+		})
 
 		// "A ResponseWriter may not be used after [Handler.ServeHTTP] has returned."
 		select {
@@ -431,6 +445,9 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		case <-httpSC.Wait():
 		}
 
+		if sessionId == "" && handshakeExpired.Load() {
+			_ = http.NewResponseController(writer).SetReadDeadline(time.Now())
+		}
 		conn.Close()
 	} else {
 		errors.LogInfo(context.Background(), "unsupported method: ", request.Method)
@@ -442,13 +459,17 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 // Completing the handler wakes both legs through the existing Close path.
 type serverSplitConn struct {
 	*splitConn
-	stream *httpServerConn
+	stream           *httpServerConn
+	handshakeExpired *atomic.Bool
 }
 
 // StartHandshakeTimeout returns a function that reports whether the handshake
 // finished before the timeout claimed the stream.
 func (c *serverSplitConn) StartHandshakeTimeout(timeout time.Duration) func() bool {
-	timer := time.AfterFunc(timeout, func() { c.stream.Instance.Close() })
+	timer := time.AfterFunc(timeout, func() {
+		c.handshakeExpired.Store(true)
+		c.stream.Instance.Close()
+	})
 	return timer.Stop
 }
 
