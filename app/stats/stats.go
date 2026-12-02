@@ -2,6 +2,7 @@ package stats
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	"github.com/xtls/xray-core/common"
@@ -19,6 +20,18 @@ type Manager struct {
 	routeMu        sync.Mutex
 	routeUsers     map[string]map[int64]int
 	nodeRouteUsers map[string]map[int64]int
+
+	// userCounters caches the pair of traffic counters of one user so the
+	// connection path does not build two names and take the registry write
+	// lock every time. Entries are immutable once stored.
+	userCounters sync.Map // email -> *userTrafficCounters
+}
+
+// userTrafficCounters is published as a whole and never mutated afterwards,
+// so readers need no lock of their own.
+type userTrafficCounters struct {
+	up   stats.Counter
+	down stats.Counter
 }
 
 // NewManager creates an instance of Statistics Manager.
@@ -56,13 +69,52 @@ func (m *Manager) GetOrRegisterCounter(name string) (stats.Counter, error) {
 	m.access.Lock()
 	defer m.access.Unlock()
 
+	return m.getOrRegisterLocked(name), nil
+}
+
+// getOrRegisterLocked returns the counter with the given name, creating it if
+// needed. The caller must hold m.access.
+func (m *Manager) getOrRegisterLocked(name string) *Counter {
 	if c, found := m.counters[name]; found {
-		return c, nil
+		return c
 	}
 	errors.LogDebug(context.Background(), "create new counter ", name)
 	c := newCounter(name)
 	m.counters[name] = c
-	return c, nil
+	return c
+}
+
+// UserTrafficCounters returns the uplink and downlink counters of one user,
+// registering the ones the policy asks for. A user's counters never disappear
+// from the registry, so a cached pair stays valid; UnregisterCounter drops the
+// cache entry if that ever changes.
+func (m *Manager) UserTrafficCounters(email string, wantUp, wantDown bool) (stats.Counter, stats.Counter) {
+	if v, ok := m.userCounters.Load(email); ok {
+		t := v.(*userTrafficCounters)
+		if (!wantUp || t.up != nil) && (!wantDown || t.down != nil) {
+			return t.up, t.down
+		}
+	}
+
+	m.access.Lock()
+	defer m.access.Unlock()
+
+	if v, ok := m.userCounters.Load(email); ok {
+		t := v.(*userTrafficCounters)
+		if (!wantUp || t.up != nil) && (!wantDown || t.down != nil) {
+			return t.up, t.down
+		}
+	}
+
+	t := &userTrafficCounters{}
+	if wantUp {
+		t.up = m.getOrRegisterLocked("user>>>" + email + ">>>traffic>>>uplink")
+	}
+	if wantDown {
+		t.down = m.getOrRegisterLocked("user>>>" + email + ">>>traffic>>>downlink")
+	}
+	m.userCounters.Store(email, t)
+	return t.up, t.down
 }
 
 // UnregisterCounter implements stats.Manager.
@@ -73,8 +125,27 @@ func (m *Manager) UnregisterCounter(name string) error {
 	if _, found := m.counters[name]; found {
 		errors.LogDebug(context.Background(), "remove counter ", name)
 		delete(m.counters, name)
+		if email, ok := userEmailFromCounterName(name); ok {
+			m.userCounters.Delete(email)
+		}
 	}
 	return nil
+}
+
+// userEmailFromCounterName extracts the email from a user traffic counter name.
+func userEmailFromCounterName(name string) (string, bool) {
+	tail, ok := strings.CutPrefix(name, "user>>>")
+	if !ok {
+		return "", false
+	}
+	email, ok := strings.CutSuffix(tail, ">>>traffic>>>uplink")
+	if !ok {
+		email, ok = strings.CutSuffix(tail, ">>>traffic>>>downlink")
+	}
+	if !ok || email == "" {
+		return "", false
+	}
+	return email, true
 }
 
 // GetCounter implements stats.Manager.
