@@ -266,10 +266,39 @@ func getGetCertificateFunc(c *tls.Config, ca []*Certificate) func(hello *tls.Cli
 }
 
 func getNewGetCertificateFunc(certs []*tls.Certificate, rejectUnknownSNI bool) func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-		if len(certs) == 0 {
+	if len(certs) == 0 {
+		return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return nil, errNoCertificates
 		}
+	}
+
+	// A node serves a handful of names, but every handshake used to walk the
+	// whole certificate list and all of its SANs. Index the names once and
+	// keep the position in the slice: the reload ticker replaces certs[i] in
+	// place, so an index stays valid while a stored pointer would not.
+	names := make(map[string]int, len(certs)*2)
+	indexedLeaf := make([]*x509.Certificate, len(certs))
+	for i, keyPair := range certs {
+		if keyPair == nil || keyPair.Leaf == nil {
+			continue
+		}
+		indexedLeaf[i] = keyPair.Leaf
+		add := func(name string) {
+			name = strings.ToLower(name)
+			if name == "" {
+				return
+			}
+			if _, exists := names[name]; !exists { // first certificate wins, as before
+				names[name] = i
+			}
+		}
+		add(keyPair.Leaf.Subject.CommonName)
+		for _, name := range keyPair.Leaf.DNSNames {
+			add(name)
+		}
+	}
+
+	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		sni := strings.ToLower(hello.ServerName)
 		if !rejectUnknownSNI && (len(certs) == 1 || sni == "") {
 			return certs[0], nil
@@ -278,6 +307,16 @@ func getNewGetCertificateFunc(certs []*tls.Certificate, rejectUnknownSNI bool) f
 		if index := strings.IndexByte(sni, '.'); index != -1 {
 			gsni += sni[index:]
 		}
+
+		// The map is only trusted while the indexed certificate is still the
+		// one in the slice; after a reload the names are scanned as before.
+		if i, ok := names[sni]; ok && certs[i] != nil && certs[i].Leaf == indexedLeaf[i] {
+			return certs[i], nil
+		}
+		if i, ok := names[gsni]; ok && certs[i] != nil && certs[i].Leaf == indexedLeaf[i] {
+			return certs[i], nil
+		}
+
 		for _, keyPair := range certs {
 			if keyPair.Leaf.Subject.CommonName == sni || keyPair.Leaf.Subject.CommonName == gsni {
 				return keyPair, nil
