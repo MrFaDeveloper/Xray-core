@@ -289,8 +289,9 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		return errors.New("unable to set read deadline").Base(err)
 	}
 
-	first := buf.FromBytes(make([]byte, buf.Size))
-	first.Clear()
+	// A pooled buffer: FromBytes marked it unmanaged, so every connection
+	// allocated a fresh 8 KiB that the GC had to reclaim.
+	first := buf.New()
 	firstLen, errR := first.ReadFrom(connection)
 	if errR != nil {
 		return errR
