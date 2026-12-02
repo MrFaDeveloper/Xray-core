@@ -183,13 +183,7 @@ func (d *DefaultDispatcher) getLink(ctx context.Context) (*transport.Link, *tran
 		trackNodeRoute(ctx, d.stats, user.Email, sessionInbound)
 		p := d.policy.ForLevel(user.Level)
 		wl := wlFor(sessionInbound)
-		var up, down stats.Counter
-		if p.Stats.UserUplink {
-			up, _ = d.stats.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>uplink")
-		}
-		if p.Stats.UserDownlink {
-			down, _ = d.stats.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>downlink")
-		}
+		up, down := userTrafficCounters(d.stats, user.Email, p.Stats.UserUplink, p.Stats.UserDownlink)
 		if wl != nil {
 			gate = wl.NewGate(user.Email)
 			up = wl.GatedCounter(up, user.Email, wlquota.DirUp, gate)
@@ -244,13 +238,7 @@ func wrapLink(ctx context.Context, policyManager policy.Manager, statsManager st
 		trackNodeRoute(ctx, statsManager, user.Email, sessionInbound)
 		p := policyManager.ForLevel(user.Level)
 		wl := wlFor(sessionInbound)
-		var up, down stats.Counter
-		if p.Stats.UserUplink {
-			up, _ = statsManager.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>uplink")
-		}
-		if p.Stats.UserDownlink {
-			down, _ = statsManager.GetOrRegisterCounter("user>>>" + user.Email + ">>>traffic>>>downlink")
-		}
+		up, down := userTrafficCounters(statsManager, user.Email, p.Stats.UserUplink, p.Stats.UserDownlink)
 		if wl != nil {
 			gate = wl.NewGate(user.Email)
 			up = wl.GatedCounter(up, user.Email, wlquota.DirUp, gate)
@@ -292,6 +280,26 @@ func withWLGate(ctx context.Context, g *wlquota.Gate) context.Context {
 func wlGateFrom(ctx context.Context) *wlquota.Gate {
 	g, _ := ctx.Value(wlGateKey{}).(*wlquota.Gate)
 	return g
+}
+
+// userTrafficCounters returns the user's traffic counters through the cached
+// lookup when the statistics manager provides one, and falls back to building
+// the two names per connection otherwise. The fallback keeps other
+// implementations of stats.Manager working unchanged.
+func userTrafficCounters(sm stats.Manager, email string, wantUp, wantDown bool) (stats.Counter, stats.Counter) {
+	if m, ok := sm.(interface {
+		UserTrafficCounters(string, bool, bool) (stats.Counter, stats.Counter)
+	}); ok {
+		return m.UserTrafficCounters(email, wantUp, wantDown)
+	}
+	var up, down stats.Counter
+	if wantUp {
+		up, _ = sm.GetOrRegisterCounter("user>>>" + email + ">>>traffic>>>uplink")
+	}
+	if wantDown {
+		down, _ = sm.GetOrRegisterCounter("user>>>" + email + ">>>traffic>>>downlink")
+	}
+	return up, down
 }
 
 // wlFor returns the WL accountant when the inbound is a whitelist inbound.
