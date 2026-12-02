@@ -112,3 +112,40 @@ func TestGuardWritesOnlyAggregateStatus(t *testing.T) {
 		t.Fatalf("unexpected aggregate status: %v", status)
 	}
 }
+
+func TestOnionEgressScope(t *testing.T) {
+	const service = "kebydaexznrymbw6p3oewyykyakuitksbrdsvkyobf34q5ycvjsetqad.onion"
+	guard := testGuard(t)
+	in := session.Inbound{Name: "vless", Tag: "ONION_VLESS_SECONDARY", VlessRoute: 60001, User: &protocol.MemoryUser{}}
+	target := net.TCPDestination(net.DomainAddress(service), 443)
+	noDNS := func(string) ([]net.IP, error) { t.Fatal("unexpected DNS lookup"); return nil, nil }
+	for _, name := range []string{service, "www." + service} {
+		dest := net.TCPDestination(net.DomainAddress(name), 443)
+		got, action, err := guard.evaluate(&in, "TOR_ONION_EGRESS", name, dest, noDNS)
+		if err != nil || action == egresspolicy.Block || got.Address.Domain() != name {
+			t.Fatal(name, action, err)
+		}
+	}
+	for _, bad := range []string{"example.org", "x" + service[1:], "." + service, "127.0.0.1"} {
+		dest := net.TCPDestination(net.ParseAddress(bad), 443)
+		if _, _, err := guard.evaluate(&in, "TOR_ONION_EGRESS", bad, dest, noDNS); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	for _, change := range []func(*session.Inbound){func(i *session.Inbound) { i.VlessRoute++ }, func(i *session.Inbound) { i.Tag = "other" }, func(i *session.Inbound) { i.User = nil }, func(i *session.Inbound) { i.Name = "socks" }} {
+		altered := in
+		change(&altered)
+		if _, _, err := guard.evaluate(&altered, "TOR_ONION_EGRESS", service, target, noDNS); err == nil {
+			t.Fatal("unexpected route")
+		}
+	}
+	if _, _, err := guard.evaluate(&in, "TOR_ONION_EGRESS", "example.org", target, noDNS); err == nil {
+		t.Fatal("mismatched name")
+	}
+	if _, _, err := guard.evaluate(&in, "TOR_ONION_EGRESS", service, net.UDPDestination(target.Address, 443), noDNS); err == nil {
+		t.Fatal("UDP accepted")
+	}
+	if _, _, err := guard.evaluate(&in, "ORDINARY_EGRESS", service, target, nil); err == nil {
+		t.Fatal("ordinary outbound skipped DNS")
+	}
+}
