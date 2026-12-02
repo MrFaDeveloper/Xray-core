@@ -7,7 +7,6 @@ import (
 	gotls "crypto/tls"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"runtime"
@@ -93,6 +92,44 @@ func (h *requestHandler) upsertSession(sessionId string) *httpSession {
 	})
 
 	return s
+}
+
+// headerUplinkChunks returns the positional uplink chunks carried in the
+// headers "<key>-0", "<key>-1", ... up to the first missing index. Building
+// the name by hand keeps this off fmt's reflection path, which used to run
+// once per chunk of every POST.
+func headerUplinkChunks(request *http.Request, key string) []string {
+	var chunks []string
+	for i := 0; ; i++ {
+		chunk := request.Header.Get(key + "-" + strconv.Itoa(i))
+		if chunk == "" {
+			break
+		}
+		chunks = append(chunks, chunk)
+	}
+	return chunks
+}
+
+// cookieUplinkChunks returns the positional uplink chunks carried in the
+// cookies "<key>_0", "<key>_1", ... up to the first missing index. Reading one
+// cookie by name re-parses every Cookie header on each call, which is
+// quadratic in the number of chunks, so the jar is parsed once.
+func cookieUplinkChunks(request *http.Request, key string) []string {
+	values := make(map[string]string, 4)
+	for _, c := range request.Cookies() {
+		if _, exists := values[c.Name]; !exists { // the first cookie of a name wins
+			values[c.Name] = c.Value
+		}
+	}
+	var chunks []string
+	for i := 0; ; i++ {
+		value, ok := values[key+"_"+strconv.Itoa(i)]
+		if !ok {
+			break
+		}
+		chunks = append(chunks, value)
+	}
+	return chunks
 }
 
 func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -259,15 +296,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		dataPlacement := h.config.GetNormalizedUplinkDataPlacement()
 		var headerPayload []byte
 		if dataPlacement == PlacementAuto || dataPlacement == PlacementHeader {
-			var headerPayloadChunks []string
-			for i := 0; true; i++ {
-				chunk := request.Header.Get(fmt.Sprintf("%s-%d", uplinkDataKey, i))
-				if chunk == "" {
-					break
-				}
-				headerPayloadChunks = append(headerPayloadChunks, chunk)
-			}
-			headerPayloadEncoded := strings.Join(headerPayloadChunks, "")
+			headerPayloadEncoded := strings.Join(headerUplinkChunks(request, uplinkDataKey), "")
 			headerPayload, err = base64.RawURLEncoding.DecodeString(headerPayloadEncoded)
 			if err != nil {
 				errors.LogInfo(context.Background(), "Invalid base64 in header's payload: ", err.Error())
@@ -278,16 +307,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 
 		var cookiePayload []byte
 		if dataPlacement == PlacementAuto || dataPlacement == PlacementCookie {
-			var cookiePayloadChunks []string
-			for i := 0; true; i++ {
-				cookieName := fmt.Sprintf("%s_%d", uplinkDataKey, i)
-				if c, _ := request.Cookie(cookieName); c != nil {
-					cookiePayloadChunks = append(cookiePayloadChunks, c.Value)
-				} else {
-					break
-				}
-			}
-			cookiePayloadEncoded := strings.Join(cookiePayloadChunks, "")
+			cookiePayloadEncoded := strings.Join(cookieUplinkChunks(request, uplinkDataKey), "")
 			cookiePayload, err = base64.RawURLEncoding.DecodeString(cookiePayloadEncoded)
 			if err != nil {
 				errors.LogInfo(context.Background(), "Invalid base64 in cookies' payload: ", err.Error())
