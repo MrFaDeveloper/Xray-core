@@ -495,10 +495,10 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 // DispatchLink implements routing.Dispatcher.
 func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.Destination, outbound *transport.Link) error {
 	if !destination.IsValid() {
-		return errors.New("Dispatcher: Invalid destination.")
+		return MarkDispatchErrorBeforeHandoff(errors.New("Dispatcher: Invalid destination."))
 	}
 	if err := denyNew(session.InboundFromContext(ctx)); err != nil {
-		return err
+		return MarkDispatchErrorBeforeHandoff(err)
 	}
 	outbounds := session.OutboundsFromContext(ctx)
 	if len(outbounds) == 0 {
