@@ -103,6 +103,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 		reader := &UDPReader{
 			reader: conn,
 			df:     &Defragger{},
+			packet: new([udpReadBufferSize]byte),
 		}
 
 		b := buf.New()
