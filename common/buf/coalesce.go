@@ -93,6 +93,23 @@ func ReadBatch(r io.Reader) (MultiBuffer, error) {
 	return mb, err
 }
 
+var ownedBatchReadPool = sync.Pool{
+	New: func() any { return new([MaxBatchReadSize]byte) },
+}
+
+func readOwnedBatch(r io.Reader) (MultiBuffer, error) {
+	backing := ownedBatchReadPool.Get().(*[MaxBatchReadSize]byte)
+	n, err := r.Read(backing[:])
+	if n == 0 {
+		ownedBatchReadPool.Put(backing)
+		return nil, err
+	}
+	// The recipient owns the backing array until it releases this buffer.
+	// Keep the Buffer descriptor separate so a released descriptor can never
+	// return an array that has already been checked out by another reader.
+	return MultiBuffer{&Buffer{v: backing[:], end: int32(n), ownership: ownedBatch}}, err
+}
+
 // BatchReadState makes batched reads adaptive. While a connection is idle or
 // carries little data, it reads one 8 KiB Buffer at a time exactly like
 // SingleReader, so a reader blocked waiting for data pins only 8 KiB. Once a
@@ -100,7 +117,14 @@ func ReadBatch(r io.Reader) (MultiBuffer, error) {
 // ReadBatch, and falls back as soon as a batch comes back small.
 // The zero value is ready to use; it must not be used concurrently.
 type BatchReadState struct {
-	bulk bool
+	bulk      bool
+	ownedBulk bool
+}
+
+// NewOwnedBatchReadState enables single-buffer bulk reads for consumers that
+// can accept a Buffer larger than Size and retain it until Release.
+func NewOwnedBatchReadState() BatchReadState {
+	return BatchReadState{ownedBulk: true}
 }
 
 // bulkThreshold is the batch size below which the reader leaves bulk mode.
@@ -108,7 +132,11 @@ const bulkThreshold = 2 * Size
 
 func (s *BatchReadState) ReadMultiBuffer(r io.Reader) (MultiBuffer, error) {
 	if s.bulk {
-		mb, err := ReadBatch(r)
+		read := ReadBatch
+		if s.ownedBulk {
+			read = readOwnedBatch
+		}
+		mb, err := read(r)
 		s.bulk = mb.Len() >= bulkThreshold
 		return mb, err
 	}
