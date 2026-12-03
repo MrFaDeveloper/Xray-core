@@ -418,6 +418,9 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		var handshakeExpired *atomic.Bool
 		if sessionId != "" { // if not stream-one
 			conn.reader = currentSession.uploadQueue
+			if request.ProtoMajor == 1 || request.ProtoMajor == 2 {
+				conn.readState = buf.NewOwnedBatchReadState()
+			}
 			conn.routes = &currentSession.routes
 			handshakeExpired = &currentSession.handshakeExpired
 		} else {
