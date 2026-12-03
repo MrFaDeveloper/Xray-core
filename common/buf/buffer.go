@@ -24,6 +24,7 @@ const (
 	managed ownership = iota
 	unmanaged
 	bytespools
+	ownedBatch
 )
 
 // Buffer is a recyclable allocation of a byte array. Buffer.Release() recycles
@@ -117,6 +118,8 @@ func (b *Buffer) Release() {
 		}
 	case bytespools:
 		bytespool.Free(p)
+	case ownedBatch:
+		ownedBatchReadPool.Put((*[MaxBatchReadSize]byte)(p))
 	}
 	b.UDP = nil
 }

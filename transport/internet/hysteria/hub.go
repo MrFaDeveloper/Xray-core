@@ -18,6 +18,7 @@ import (
 	"github.com/apernet/quic-go/http3"
 	"github.com/apernet/quic-go/quicvarint"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
@@ -168,10 +169,11 @@ func (h *httpHandler) StreamDispatcher(ft http3.FrameType, stream *quic.Stream, 
 
 		h.idle.open()
 		h.addConn(&interConn{
-			idle:   h.idle,
-			stream: stream,
-			local:  h.conn.LocalAddr(),
-			remote: h.conn.RemoteAddr(),
+			idle:      h.idle,
+			stream:    stream,
+			local:     h.conn.LocalAddr(),
+			remote:    h.conn.RemoteAddr(),
+			readState: buf.NewOwnedBatchReadState(),
 
 			user: user,
 			lock: make(chan struct{}, 1),
