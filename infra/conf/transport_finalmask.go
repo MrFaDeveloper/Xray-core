@@ -1213,9 +1213,13 @@ type QuicParamsConfig struct {
 	DisableGSO                    bool      `json:"disableGSO"`
 	MaxIncomingStreams            int64     `json:"maxIncomingStreams"`
 	DisableStatelessReset         bool      `json:"disableStatelessReset"`
+	ServerInitialPacketSize       uint32    `json:"serverInitialPacketSize"`
 }
 
 func (config *QuicParamsConfig) Build() (proto.Message, error) {
+	if size := config.ServerInitialPacketSize; size != 0 && (size < 1200 || size > 1280) {
+		return nil, errors.New("serverInitialPacketSize must be zero or between 1200 and 1280")
+	}
 	profile := strings.ToLower(config.BbrProfile)
 	switch profile {
 	case "", string(bbr.ProfileConservative), string(bbr.ProfileStandard), string(bbr.ProfileAggressive):
@@ -1297,6 +1301,7 @@ func (config *QuicParamsConfig) Build() (proto.Message, error) {
 		DisableGSO:                    config.DisableGSO,
 		MaxIncomingStreams:            config.MaxIncomingStreams,
 		DisableStatelessReset:         config.DisableStatelessReset,
+		ServerInitialPacketSize:       config.ServerInitialPacketSize,
 	}, nil
 }
 
