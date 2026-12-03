@@ -646,9 +646,6 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		return r.NewMux(ctx, dispatcher.WrapLink(ctx, h.policyManager, h.stats, &transport.Link{Reader: clientReader, Writer: clientWriter}), h.observer)
 	}
 
-	// The link can outlive Process. Consumption and release from here belong
-	// to the downstream reader/writer, including asynchronous dispatchers.
-	handedOff = true
 	if err := dispatch.DispatchLink(
 		ctx, request.Destination(), &transport.Link{
 			Reader: clientReader,
@@ -657,6 +654,10 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	); err != nil {
 		return errors.New("failed to dispatch request").Base(err)
 	}
+	// A nil return means DispatchLink accepted ownership. Keep the buffer alive
+	// through asynchronous consumers, but let the deferred cleanup reclaim it
+	// when a synchronous dispatcher rejects the link before handoff.
+	handedOff = true
 	return nil
 }
 
