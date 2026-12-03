@@ -7,6 +7,7 @@ import (
 	gotls "crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	stderrors "errors"
 	"io"
 	"net/http"
 	"runtime"
@@ -245,6 +246,13 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 				errors.LogInfo(context.Background(), "stream-up mode is not allowed")
 				writer.WriteHeader(http.StatusBadRequest)
 				return
+			}
+			// The POST remains readable while response padding is written.
+			if request.ProtoMajor == 1 {
+				controller := http.NewResponseController(writer)
+				if err := controller.EnableFullDuplex(); err != nil && !stderrors.Is(err, http.ErrNotSupported) {
+					errors.LogDebugInner(request.Context(), err, "failed to enable XHTTP stream-up full duplex")
+				}
 			}
 			httpSC := &httpServerConn{
 				Instance:       done.New(),
