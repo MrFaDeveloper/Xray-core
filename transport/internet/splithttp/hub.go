@@ -227,15 +227,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 				scStreamUpServerSecs := h.config.GetNormalizedScStreamUpServerSecs()
 				hasLegacyRefererCompatMarker := request.Header.Get("Referer") != ""
 				if (hasLegacyRefererCompatMarker || obfsPaddingAccepted) && scStreamUpServerSecs.To > 0 {
-					go func() {
-						for {
-							_, err := httpSC.Write(bytes.Repeat([]byte{'X'}, int(h.config.GetNormalizedXPaddingBytes().rand())))
-							if err != nil {
-								break
-							}
-							time.Sleep(time.Duration(scStreamUpServerSecs.rand()) * time.Second)
-						}
-					}()
+					go httpSC.writeUploadPadding(request.Context().Done(), h.config.GetNormalizedXPaddingBytes(), scStreamUpServerSecs)
 				}
 				select {
 				case <-request.Context().Done():
@@ -479,6 +471,25 @@ type httpServerConn struct {
 	io.Reader // no need to Close request.Body
 	http.ResponseWriter
 	shaping *downloadShapeState
+}
+
+// writeUploadPadding preserves the randomized write cadence while the upload is open.
+func (c *httpServerConn) writeUploadPadding(requestDone <-chan struct{}, padding, interval *RangeConfig) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-requestDone:
+			return
+		case <-c.Wait():
+			return
+		case <-timer.C:
+		}
+		if _, err := c.Write(bytes.Repeat([]byte{'X'}, int(padding.rand()))); err != nil {
+			return
+		}
+		timer.Reset(time.Duration(interval.rand()) * time.Second)
+	}
 }
 
 func (c *httpServerConn) Write(b []byte) (int, error) {
