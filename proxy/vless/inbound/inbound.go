@@ -652,11 +652,16 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 			Writer: clientWriter,
 		},
 	); err != nil {
+		if !dispatcher.IsDispatchErrorBeforeHandoff(err) {
+			// An arbitrary Dispatcher may already have retained the reader even
+			// when it returns an error. Preserve ownership unless it explicitly
+			// marks a rejection before handoff.
+			handedOff = true
+		}
 		return errors.New("failed to dispatch request").Base(err)
 	}
 	// A nil return means DispatchLink accepted ownership. Keep the buffer alive
-	// through asynchronous consumers, but let the deferred cleanup reclaim it
-	// when a synchronous dispatcher rejects the link before handoff.
+	// through asynchronous consumers.
 	handedOff = true
 	return nil
 }

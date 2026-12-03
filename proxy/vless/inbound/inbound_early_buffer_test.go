@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/common/buf"
 	coreNet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
@@ -25,6 +26,7 @@ import (
 const earlyBufferPayload = "short-first-buffer"
 
 var errDispatchRejected = errors.New("test dispatcher rejected before reader handoff")
+var errDispatchAmbiguous = errors.New("test dispatcher returned an error after retaining the reader")
 
 type earlyBufferConn struct {
 	input  *bytes.Reader
@@ -47,6 +49,7 @@ func (*earlyBufferConn) SetWriteDeadline(time.Time) error { return nil }
 type earlyBufferDispatcher struct {
 	accept  bool
 	async   bool
+	reject  error
 	ready   chan struct{}
 	proceed chan struct{}
 	done    chan struct{}
@@ -69,6 +72,9 @@ func (d *earlyBufferDispatcher) DispatchLink(_ context.Context, _ coreNet.Destin
 		d.once.Do(func() { close(d.ready) })
 	}
 	if !d.accept {
+		if d.reject != nil {
+			return d.reject
+		}
 		return errDispatchRejected
 	}
 	if d.async {
@@ -97,12 +103,17 @@ func (d *earlyBufferDispatcher) consume(link *transport.Link) error {
 	return nil
 }
 
-func TestProcessReleasesFirstBufferWhenDispatchRejectsBeforeHandoff(t *testing.T) {
-	dispatcher := &earlyBufferDispatcher{}
+func TestProcessReleasesFirstBufferWhenDispatchMarksPreHandoffRejection(t *testing.T) {
+	dispatcher := &earlyBufferDispatcher{
+		reject: dispatcher.MarkDispatchErrorBeforeHandoff(errDispatchRejected),
+	}
 	conn, handler, ctx := earlyBufferHarness(t, dispatcher)
 	err := handler.Process(ctx, coreNet.Network_TCP, stat.Connection(conn), dispatcher)
 	if err == nil {
 		t.Fatal("expected dispatch rejection")
+	}
+	if !errors.Is(err, errDispatchRejected) {
+		t.Fatalf("wrapped dispatch error lost its cause: %v", err)
 	}
 	buffered, ok := dispatcher.link.Reader.(*buf.BufferedReader)
 	if !ok || len(buffered.Buffer) != 1 {
@@ -111,6 +122,40 @@ func TestProcessReleasesFirstBufferWhenDispatchRejectsBeforeHandoff(t *testing.T
 	first := buffered.Buffer[0]
 	if first.Len() != 0 || first.Bytes() != nil {
 		t.Fatalf("first buffer was not returned after pre-handoff rejection: len=%d bytes=%q", first.Len(), first.Bytes())
+	}
+}
+
+func TestProcessKeepsFirstBufferWhenDispatcherReturnsUnmarkedError(t *testing.T) {
+	dispatcher := &earlyBufferDispatcher{reject: errDispatchAmbiguous}
+	conn, handler, ctx := earlyBufferHarness(t, dispatcher)
+	err := handler.Process(ctx, coreNet.Network_TCP, stat.Connection(conn), dispatcher)
+	if err == nil {
+		t.Fatal("expected dispatch error")
+	}
+	buffered, ok := dispatcher.link.Reader.(*buf.BufferedReader)
+	if !ok || len(buffered.Buffer) != 1 {
+		t.Fatalf("expected the retained reader to keep its first buffer: %#v", dispatcher.link.Reader)
+	}
+	if got := string(buffered.Buffer[0].Bytes()); got != earlyBufferPayload {
+		t.Fatalf("first buffer changed after an unmarked error: got %q want %q", got, earlyBufferPayload)
+	}
+}
+
+func TestProcessKeepsFirstBufferUntilSynchronousDispatcherConsumesIt(t *testing.T) {
+	dispatcher := &earlyBufferDispatcher{accept: true}
+	conn, handler, ctx := earlyBufferHarness(t, dispatcher)
+	if err := handler.Process(ctx, coreNet.Network_TCP, stat.Connection(conn), dispatcher); err != nil {
+		t.Fatalf("Process failed after synchronous handoff: %v", err)
+	}
+	if got := string(dispatcher.payload); got != earlyBufferPayload {
+		t.Fatalf("dispatcher received %q, want %q", got, earlyBufferPayload)
+	}
+	buffered, ok := dispatcher.link.Reader.(*buf.BufferedReader)
+	if !ok {
+		t.Fatalf("expected one first buffer at handoff: %#v", dispatcher.link.Reader)
+	}
+	if len(buffered.Buffer) != 0 {
+		t.Fatalf("synchronous dispatcher left %d buffers after consuming the reader", len(buffered.Buffer))
 	}
 }
 
