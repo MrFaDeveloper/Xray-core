@@ -16,6 +16,7 @@ import (
 
 	"github.com/xtls/xray-core/app/userprio"
 	"github.com/xtls/xray-core/app/wlquota"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/cmdarg"
 	"github.com/xtls/xray-core/common/errors"
 	clog "github.com/xtls/xray-core/common/log"
@@ -100,6 +101,7 @@ func executeRun(cmd *base.Command, args []string) {
 	}
 	// Runs after server.Close(): the last WL bytes of closing connections are
 	// journaled before exit.
+	defer buf.PrintOwnedBatchDiagnostics()
 	defer wlquota.Shutdown()
 	defer userprio.Shutdown()
 	defer server.Close()

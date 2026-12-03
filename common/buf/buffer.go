@@ -119,6 +119,7 @@ func (b *Buffer) Release() {
 	case bytespools:
 		bytespool.Free(p)
 	case ownedBatch:
+		trackOwnedBatchRelease(b)
 		ownedBatchReadPool.Put((*[MaxBatchReadSize]byte)(p))
 	}
 	b.UDP = nil

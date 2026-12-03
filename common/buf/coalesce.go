@@ -107,7 +107,9 @@ func readOwnedBatch(r io.Reader) (MultiBuffer, error) {
 	// The recipient owns the backing array until it releases this buffer.
 	// Keep the Buffer descriptor separate so a released descriptor can never
 	// return an array that has already been checked out by another reader.
-	return MultiBuffer{&Buffer{v: backing[:], end: int32(n), ownership: ownedBatch}}, err
+	b := &Buffer{v: backing[:], end: int32(n), ownership: ownedBatch}
+	trackOwnedBatchRead(b, n, cap(backing[:]))
+	return MultiBuffer{b}, err
 }
 
 // BatchReadState makes batched reads adaptive. While a connection is idle or
