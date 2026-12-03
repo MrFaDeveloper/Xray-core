@@ -84,37 +84,47 @@ func (m *Manager) getOrRegisterLocked(name string) *Counter {
 	return c
 }
 
-// UserTrafficCounters returns the uplink and downlink counters of one user,
-// registering the ones the policy asks for. A user's counters never disappear
-// from the registry, so a cached pair stays valid; UnregisterCounter drops the
-// cache entry if that ever changes.
+// selectDirections returns only the counters enabled by this connection's policy.
+func (t userTrafficCounters) selectDirections(wantUp, wantDown bool) (up, down stats.Counter, ready bool) {
+	if wantUp {
+		up = t.up
+	}
+	if wantDown {
+		down = t.down
+	}
+	return up, down, (!wantUp || up != nil) && (!wantDown || down != nil)
+}
+
+// UserTrafficCounters shares the registry's counters between connections. A
+// policy change takes effect on the next lookup, including on a cache hit.
 func (m *Manager) UserTrafficCounters(email string, wantUp, wantDown bool) (stats.Counter, stats.Counter) {
+	if !wantUp && !wantDown {
+		return nil, nil
+	}
 	if v, ok := m.userCounters.Load(email); ok {
-		t := v.(*userTrafficCounters)
-		if (!wantUp || t.up != nil) && (!wantDown || t.down != nil) {
-			return t.up, t.down
+		if up, down, ready := v.(*userTrafficCounters).selectDirections(wantUp, wantDown); ready {
+			return up, down
 		}
 	}
 
 	m.access.Lock()
 	defer m.access.Unlock()
-
+	var pair userTrafficCounters
 	if v, ok := m.userCounters.Load(email); ok {
-		t := v.(*userTrafficCounters)
-		if (!wantUp || t.up != nil) && (!wantDown || t.down != nil) {
-			return t.up, t.down
+		pair = *v.(*userTrafficCounters)
+		if up, down, ready := pair.selectDirections(wantUp, wantDown); ready {
+			return up, down
 		}
 	}
-
-	t := &userTrafficCounters{}
-	if wantUp {
-		t.up = m.getOrRegisterLocked("user>>>" + email + ">>>traffic>>>uplink")
+	if wantUp && pair.up == nil {
+		pair.up = m.getOrRegisterLocked("user>>>" + email + ">>>traffic>>>uplink")
 	}
-	if wantDown {
-		t.down = m.getOrRegisterLocked("user>>>" + email + ">>>traffic>>>downlink")
+	if wantDown && pair.down == nil {
+		pair.down = m.getOrRegisterLocked("user>>>" + email + ">>>traffic>>>downlink")
 	}
-	m.userCounters.Store(email, t)
-	return t.up, t.down
+	m.userCounters.Store(email, &pair)
+	up, down, _ := pair.selectDirections(wantUp, wantDown)
+	return up, down
 }
 
 // UnregisterCounter implements stats.Manager.
