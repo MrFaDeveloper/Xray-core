@@ -1,6 +1,7 @@
 package hysteria
 
 import (
+	"bytes"
 	"context"
 	go_errors "errors"
 	"io"
@@ -228,16 +229,21 @@ func (w *UDPWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	return nil
 }
 
+const udpReadBufferSize = 1500
+
 type UDPReader struct {
 	reader   io.Reader
 	df       *Defragger
 	firstBuf *buf.Buffer
+	packet   *[udpReadBufferSize]byte
 }
 
 func (r *UDPReader) ReadFrom(p []byte) (n int, addr *net.Destination, err error) {
 	for {
-		var packet [1500]byte
-
+		packet := r.packet
+		if packet == nil {
+			packet = new([udpReadBufferSize]byte)
+		}
 		n, err := r.reader.Read(packet[:])
 		if err != nil {
 			return 0, nil, err
@@ -248,6 +254,10 @@ func (r *UDPReader) ReadFrom(p []byte) (n int, addr *net.Destination, err error)
 			continue
 		}
 
+		if r.packet != nil && msg.FragCount > 1 {
+			// The defragmenter can retain this payload across reads.
+			msg.Data = bytes.Clone(msg.Data)
+		}
 		dfMsg := r.df.Feed(msg)
 		if dfMsg == nil {
 			continue
