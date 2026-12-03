@@ -274,16 +274,19 @@ func getNewGetCertificateFunc(certs []*tls.Certificate, rejectUnknownSNI bool) f
 		if !rejectUnknownSNI && (len(certs) == 1 || sni == "") {
 			return certs[0], nil
 		}
-		gsni := "*"
-		if index := strings.IndexByte(sni, '.'); index != -1 {
-			gsni += sni[index:]
+		var wildcardSuffix string
+		if dot := strings.IndexByte(sni, '.'); dot >= 0 {
+			wildcardSuffix = sni[dot:]
+		}
+		matches := func(name string) bool {
+			return name == sni || (len(name) > 0 && name[0] == '*' && name[1:] == wildcardSuffix)
 		}
 		for _, keyPair := range certs {
-			if keyPair.Leaf.Subject.CommonName == sni || keyPair.Leaf.Subject.CommonName == gsni {
+			if matches(keyPair.Leaf.Subject.CommonName) {
 				return keyPair, nil
 			}
 			for _, name := range keyPair.Leaf.DNSNames {
-				if name == sni || name == gsni {
+				if matches(name) {
 					return keyPair, nil
 				}
 			}
