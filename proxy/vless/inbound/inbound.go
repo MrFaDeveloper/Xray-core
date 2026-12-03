@@ -292,6 +292,12 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 	// A pooled buffer: FromBytes marked it unmanaged, so every connection
 	// allocated a fresh 8 KiB that the GC had to reclaim.
 	first := buf.New()
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			first.Release()
+		}
+	}()
 	firstLen, errR := first.ReadFrom(connection)
 	if errR != nil {
 		return errR
@@ -443,6 +449,11 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 			serverWriter := buf.NewWriter(conn)
 
 			postRequest := func() error {
+				// This task is the sole reader after the handoff. task.Run can
+				// return before it does, so clean up its unread buffers here.
+				defer func() {
+					reader.Buffer = buf.ReleaseMulti(reader.Buffer)
+				}()
 				defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
 				if fb.Xver != 0 {
 					ipType := 4
@@ -514,6 +525,7 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 				return nil
 			}
 
+			handedOff = true
 			if err := task.Run(ctx, task.OnSuccess(postRequest, task.Close(serverWriter)), task.OnSuccess(getResponse, task.Close(writer))); err != nil {
 				common.Interrupt(serverReader)
 				common.Interrupt(serverWriter)
@@ -630,9 +642,13 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
 		if err != nil {
 			return err
 		}
+		handedOff = true
 		return r.NewMux(ctx, dispatcher.WrapLink(ctx, h.policyManager, h.stats, &transport.Link{Reader: clientReader, Writer: clientWriter}), h.observer)
 	}
 
+	// The link can outlive Process. Consumption and release from here belong
+	// to the downstream reader/writer, including asynchronous dispatchers.
+	handedOff = true
 	if err := dispatch.DispatchLink(
 		ctx, request.Destination(), &transport.Link{
 			Reader: clientReader,
