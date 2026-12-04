@@ -1,10 +1,14 @@
 package quic
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/apernet/quic-go/internal/handshake"
+	"github.com/apernet/quic-go/internal/mocks"
 	"github.com/apernet/quic-go/internal/protocol"
+	"github.com/apernet/quic-go/internal/qerr"
 	"github.com/apernet/quic-go/internal/wire"
 	"github.com/apernet/quic-go/qlog"
 	"github.com/apernet/quic-go/qlogwriter"
@@ -13,6 +17,86 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestConnRunEarlyHandshakeFailureReleasesPendingAndReadyLeases(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	cs := mocks.NewMockCryptoSetup(mockCtrl)
+	tc := newServerTestConnection(t, mockCtrl, nil, false, connectionOptCryptoSetup(cs))
+
+	cause := errors.New("test handshake start failure")
+	pending := getPacketBuffer()
+	ready := getPacketBuffer()
+	tc.conn.undecryptablePackets = []receivedPacketWithChecksum{{receivedPacket: receivedPacket{buffer: pending}}}
+	tc.conn.undecryptablePacketsToProcess = []receivedPacketWithChecksum{{receivedPacket: receivedPacket{buffer: ready}}}
+	cs.EXPECT().StartHandshake(gomock.Any()).Return(cause)
+
+	err := tc.conn.run()
+	require.ErrorIs(t, err, cause)
+	require.Zero(t, pending.refCount, "early run exit must release the pending queue lease")
+	require.Zero(t, ready.refCount, "early run exit must release the ready queue lease")
+	require.Nil(t, tc.conn.undecryptablePackets)
+	require.Nil(t, tc.conn.undecryptablePacketsToProcess)
+}
+
+func TestConnRunFatalReplayReleasesUntouchedSuffix(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	unpacker := NewMockUnpacker(mockCtrl)
+	cs := mocks.NewMockCryptoSetup(mockCtrl)
+	tc := newServerTestConnection(t, mockCtrl, nil, false,
+		connectionOptUnpacker(unpacker), connectionOptCryptoSetup(cs),
+	)
+	hdr := &wire.ExtendedHeader{
+		Header: wire.Header{
+			Type:             protocol.PacketTypeHandshake,
+			DestConnectionID: tc.srcConnID,
+			SrcConnectionID:  tc.destConnID,
+			Length:           1,
+			Version:          protocol.Version1,
+		},
+		PacketNumberLen: protocol.PacketNumberLen1,
+		PacketNumber:    1,
+	}
+	first := getLongHeaderPacket(t, tc.remoteAddr, hdr, []byte{1})
+	fatal := getLongHeaderPacket(t, tc.remoteAddr, hdr, []byte{2})
+	untouched := getLongHeaderPacket(t, tc.remoteAddr, hdr, []byte{3})
+	tc.conn.undecryptablePacketsToProcess = []receivedPacketWithChecksum{
+		{receivedPacket: first},
+		{receivedPacket: fatal},
+		{receivedPacket: untouched},
+	}
+
+	cs.EXPECT().StartHandshake(gomock.Any())
+	cs.EXPECT().NextEvent().Return(handshake.Event{Kind: handshake.EventNoEvent})
+	unpacker.EXPECT().UnpackLongHeader(gomock.Any(), gomock.Any()).Return(nil, handshake.ErrKeysNotYetAvailable)
+	var prefixWasQueuedBeforeFatal bool
+	unpacker.EXPECT().UnpackLongHeader(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(*wire.Header, []byte) (*unpackedPacket, error) {
+			prefixWasQueuedBeforeFatal = len(tc.conn.undecryptablePackets) == 1 &&
+				tc.conn.undecryptablePackets[0].buffer == first.buffer && first.buffer.refCount == 1
+			return nil, wire.ErrInvalidReservedBits
+		},
+	)
+	cs.EXPECT().Close()
+	tc.packer.EXPECT().PackConnectionClose(gomock.Any(), gomock.Any(), protocol.Version1).Return(&coalescedPacket{buffer: getPacketBuffer()}, nil)
+	tc.sendConn.EXPECT().Write(gomock.Any(), gomock.Any(), gomock.Any())
+	tc.connRunner.EXPECT().ReplaceWithClosed(gomock.Any(), gomock.Any(), gomock.Any())
+
+	errChan := make(chan error, 1)
+	go func() { errChan <- tc.conn.run() }()
+	select {
+	case err := <-errChan:
+		require.ErrorIs(t, err, &qerr.TransportError{ErrorCode: qerr.ProtocolViolation})
+	case <-time.After(time.Second):
+		t.Fatal("connection run did not stop after the fatal replay packet")
+	}
+
+	require.True(t, prefixWasQueuedBeforeFatal, "the successfully visited prefix should remain owned by pending before terminal cleanup")
+	require.Zero(t, first.buffer.refCount, "processed prefix retained a lease after being re-queued")
+	require.Zero(t, fatal.buffer.refCount, "fatal packet lease was not released")
+	require.Zero(t, untouched.buffer.refCount, "fatal replay must release the untouched queue suffix")
+	require.Nil(t, tc.conn.undecryptablePackets)
+	require.Nil(t, tc.conn.undecryptablePacketsToProcess)
+}
 
 func TestHandleOnePacketMalformedHeaderReleasesUndelegatedBuffer(t *testing.T) {
 	mockCtrl := gomock.NewController(t)

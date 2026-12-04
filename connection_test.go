@@ -1650,6 +1650,8 @@ func TestConnectionPacketBuffering(t *testing.T) {
 		hdrs["packet2"] = &hdr2
 		tc.conn.handlePacket(packet2)
 		synctest.Wait()
+		require.Equal(t, 1, packet1.buffer.refCount, "pending handshake queue owns packet 1 lease")
+		require.Equal(t, 1, packet2.buffer.refCount, "pending handshake queue owns packet 2 lease")
 
 		require.Equal(t,
 			[]qlogwriter.Event{
@@ -1684,7 +1686,17 @@ func TestConnectionPacketBuffering(t *testing.T) {
 		hdrs["packet3"] = &hdr3
 		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 		cs.EXPECT().NextEvent().Return(handshake.Event{Kind: handshake.EventReceivedReadKeys})
-		cs.EXPECT().NextEvent().Return(handshake.Event{Kind: handshake.EventNoEvent})
+		var movedPendingToReady bool
+		cs.EXPECT().NextEvent().DoAndReturn(func() handshake.Event {
+			// This call happens after EventReceivedReadKeys moved the queue, and
+			// before the run loop consumes the ready queue.
+			movedPendingToReady = len(tc.conn.undecryptablePackets) == 0 &&
+				len(tc.conn.undecryptablePacketsToProcess) == 2 &&
+				tc.conn.undecryptablePacketsToProcess[0].buffer == packet1.buffer &&
+				tc.conn.undecryptablePacketsToProcess[1].buffer == packet2.buffer &&
+				packet1.buffer.refCount == 1 && packet2.buffer.refCount == 1
+			return handshake.Event{Kind: handshake.EventNoEvent}
+		})
 
 		gomock.InOrder(
 			// packet 3 contains a CRYPTO frame and triggers the keys to become available
@@ -1720,10 +1732,14 @@ func TestConnectionPacketBuffering(t *testing.T) {
 		tc.conn.handlePacket(packet3)
 
 		synctest.Wait()
+		require.True(t, movedPendingToReady, "handshake read-key event moves pending leases to ready before replay")
 
 		// packet3 triggered the keys to become available
 		// packet1 and packet2 are processed from the buffer in order
 		require.Equal(t, []string{"packet3", "packet1", "packet2"}, packets)
+		require.Zero(t, packet1.buffer.refCount)
+		require.Zero(t, packet2.buffer.refCount)
+		require.Zero(t, packet3.buffer.refCount)
 
 		require.Equal(t,
 			[]qlogwriter.Event{
