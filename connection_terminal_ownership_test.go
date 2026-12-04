@@ -38,6 +38,55 @@ func TestConnRunEarlyHandshakeFailureReleasesPendingAndReadyLeases(t *testing.T)
 	require.Nil(t, tc.conn.undecryptablePacketsToProcess)
 }
 
+func TestConnHandlePacketAfterRunReleasesLateLease(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	cs := mocks.NewMockCryptoSetup(mockCtrl)
+	tc := newServerTestConnection(t, mockCtrl, nil, false, connectionOptCryptoSetup(cs))
+
+	preTerminal := getPacketBuffer()
+	preTerminal.Split() // Keep a sentinel reference so the buffer cannot return to the pool before assertions.
+	late := getPacketBuffer()
+	late.Split() // The handler owns one lease; the test sentinel keeps the object stable.
+	t.Cleanup(func() {
+		// Baseline leaves the late packet queued. Drain any remaining queue lease,
+		// then release the two test sentinels without depending on pool state.
+		tc.conn.receivedPacketMx.Lock()
+		for !tc.conn.receivedPackets.Empty() {
+			packet := tc.conn.receivedPackets.PopFront()
+			packet.buffer.Decrement()
+			packet.buffer.MaybeRelease()
+		}
+		tc.conn.receivedPacketMx.Unlock()
+		for _, buffer := range []*packetBuffer{preTerminal, late} {
+			// If an assertion stopped the test before a packet was handed off,
+			// release its still-test-owned initial lease before the sentinel.
+			for buffer.refCount > 1 {
+				buffer.Decrement()
+			}
+			if buffer.refCount > 0 {
+				buffer.Release()
+			}
+		}
+	})
+
+	tc.conn.handlePacket(receivedPacket{buffer: preTerminal})
+	require.Equal(t, 1, tc.conn.receivedPackets.Len(), "the pre-terminal packet must enter the queue")
+	require.Equal(t, 2, preTerminal.refCount, "queue lease plus test sentinel must be held")
+
+	cause := errors.New("test handshake start failure")
+	cs.EXPECT().StartHandshake(gomock.Any()).Return(cause)
+	require.ErrorIs(t, tc.conn.run(), cause)
+	require.True(t, tc.conn.receivedPackets.Empty(), "run must drain the pre-terminal packet")
+	require.Equal(t, 1, preTerminal.refCount, "terminal drain must release exactly the queue lease")
+
+	// This is the server handler's captured Conn pointer arriving after run's
+	// final drain. The late packet must not be re-queued on a dead reader.
+	lateConn := tc.conn
+	lateConn.handlePacket(receivedPacket{buffer: late})
+	require.Equal(t, 1, late.refCount, "late packet must release exactly its queue lease")
+	require.True(t, lateConn.receivedPackets.Empty(), "late packet must not remain queued after run exits")
+}
+
 func TestConnRunFatalReplayReleasesUntouchedSuffix(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	unpacker := NewMockUnpacker(mockCtrl)
