@@ -1454,8 +1454,7 @@ func (c *Conn) handleUnpackError(err error, p receivedPacket, pt qlog.PacketType
 	case handshake.ErrKeysNotYetAvailable:
 		// Sealer for this encryption level not yet available.
 		// Try again later.
-		c.tryQueueingUndecryptablePacket(p, pt, datagramPayloadChecksum)
-		return true, nil
+		return c.tryQueueingUndecryptablePacket(p, pt, datagramPayloadChecksum), nil
 	case wire.ErrInvalidReservedBits:
 		return false, &qerr.TransportError{
 			ErrorCode:    qerr.ProtocolViolation,
@@ -3011,9 +3010,9 @@ func (c *Conn) scheduleSending() {
 	}
 }
 
-// tryQueueingUndecryptablePacket queues a packet for which we're missing the decryption keys.
+// tryQueueingUndecryptablePacket reports whether it queued the packet for later decryption.
 // The qlogevents.PacketType is only used for logging purposes.
-func (c *Conn) tryQueueingUndecryptablePacket(p receivedPacket, pt qlog.PacketType, datagramPayloadChecksum qlog.DatagramPayloadChecksum) {
+func (c *Conn) tryQueueingUndecryptablePacket(p receivedPacket, pt qlog.PacketType, datagramPayloadChecksum qlog.DatagramPayloadChecksum) bool {
 	if c.handshakeComplete {
 		panic("shouldn't queue undecryptable packets after handshake completion")
 	}
@@ -3030,7 +3029,7 @@ func (c *Conn) tryQueueingUndecryptablePacket(p receivedPacket, pt qlog.PacketTy
 			})
 		}
 		c.logger.Infof("Dropping undecryptable packet (%d bytes). Undecryptable packet queue full.", p.Size())
-		return
+		return false
 	}
 	c.logger.Infof("Queueing packet (%d bytes) for later decryption", p.Size())
 	if c.qlogger != nil {
@@ -3044,6 +3043,7 @@ func (c *Conn) tryQueueingUndecryptablePacket(p receivedPacket, pt qlog.PacketTy
 		})
 	}
 	c.undecryptablePackets = append(c.undecryptablePackets, receivedPacketWithChecksum{receivedPacket: p, checksum: datagramPayloadChecksum})
+	return true
 }
 
 func (c *Conn) queueControlFrame(f wire.Frame) {
