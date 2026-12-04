@@ -6,6 +6,9 @@ import (
 	"github.com/apernet/quic-go/internal/handshake"
 	"github.com/apernet/quic-go/internal/protocol"
 	"github.com/apernet/quic-go/internal/wire"
+	"github.com/apernet/quic-go/qlog"
+	"github.com/apernet/quic-go/qlogwriter"
+	"github.com/apernet/quic-go/testutils/events"
 	"go.uber.org/mock/gomock"
 
 	"github.com/stretchr/testify/require"
@@ -67,4 +70,84 @@ func TestHandleOnePacketRetainsUndecryptableLease(t *testing.T) {
 	tc.conn.undecryptablePackets = nil
 	queued.buffer.Release()
 	require.Zero(t, packet.buffer.refCount)
+}
+
+func TestHandleOnePacketQueuesLongHeaderInLastFreeSlot(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	unpacker := NewMockUnpacker(mockCtrl)
+	var eventRecorder events.Recorder
+	tc := newServerTestConnection(t, mockCtrl, nil, false,
+		connectionOptUnpacker(unpacker), connectionOptTracer(&eventRecorder),
+	)
+	tc.conn.undecryptablePackets = make([]receivedPacketWithChecksum, protocol.MaxUndecryptablePackets-1)
+	hdr := &wire.ExtendedHeader{
+		Header: wire.Header{
+			Type:             protocol.PacketTypeHandshake,
+			DestConnectionID: tc.srcConnID,
+			SrcConnectionID:  tc.destConnID,
+			Length:           1,
+			Version:          protocol.Version1,
+		},
+		PacketNumberLen: protocol.PacketNumberLen1,
+		PacketNumber:    1,
+	}
+	packet := getLongHeaderPacket(t, tc.remoteAddr, hdr, []byte{0})
+	_, packetData, _, err := wire.ParsePacket(packet.data)
+	require.NoError(t, err)
+	checksum := qlog.CalculateDatagramPayloadChecksum(packet.data)
+	unpacker.EXPECT().UnpackLongHeader(gomock.Any(), gomock.Any()).Return(nil, handshake.ErrKeysNotYetAvailable)
+
+	processed, err := tc.conn.handleOnePacket(packet, checksum)
+	require.NoError(t, err)
+	require.False(t, processed)
+	require.Len(t, tc.conn.undecryptablePackets, protocol.MaxUndecryptablePackets)
+	queued := tc.conn.undecryptablePackets[len(tc.conn.undecryptablePackets)-1]
+	require.Same(t, packet.buffer, queued.buffer)
+	require.Equal(t, 1, packet.buffer.refCount, "the queue must retain the packet's single lease")
+	require.Equal(t, []qlogwriter.Event{
+		qlog.PacketBuffered{
+			Header: qlog.PacketHeader{
+				PacketType:   qlog.PacketTypeHandshake,
+				PacketNumber: protocol.InvalidPacketNumber,
+			},
+			Raw:                     qlog.RawInfo{Length: len(packetData)},
+			DatagramPayloadChecksum: checksum,
+		},
+	}, eventRecorder.Events(qlog.PacketBuffered{}))
+
+	tc.conn.undecryptablePackets = nil
+	queued.buffer.Release()
+	require.Zero(t, packet.buffer.refCount)
+}
+
+func TestHandleOnePacketRejectsShortHeaderWhenUndecryptableQueueIsFull(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	unpacker := NewMockUnpacker(mockCtrl)
+	var eventRecorder events.Recorder
+	tc := newServerTestConnection(t, mockCtrl, nil, false,
+		connectionOptUnpacker(unpacker), connectionOptTracer(&eventRecorder),
+	)
+	tc.conn.undecryptablePackets = make([]receivedPacketWithChecksum, protocol.MaxUndecryptablePackets)
+	packet := getShortHeaderPacket(t, tc.remoteAddr, tc.srcConnID, 0x42, nil)
+	checksum := qlog.CalculateDatagramPayloadChecksum(packet.data)
+	unpacker.EXPECT().UnpackShortHeader(gomock.Any(), gomock.Any()).Return(
+		protocol.PacketNumber(0), protocol.PacketNumberLen(0), protocol.KeyPhaseBit(0), nil, handshake.ErrKeysNotYetAvailable,
+	)
+
+	processed, err := tc.conn.handleOnePacket(packet, checksum)
+	require.NoError(t, err)
+	require.False(t, processed)
+	require.Len(t, tc.conn.undecryptablePackets, protocol.MaxUndecryptablePackets)
+	require.Zero(t, packet.buffer.refCount, "a rejected packet must return its only lease once")
+	require.Equal(t, []qlogwriter.Event{
+		qlog.PacketDropped{
+			Header: qlog.PacketHeader{
+				PacketType:   qlog.PacketType1RTT,
+				PacketNumber: protocol.InvalidPacketNumber,
+			},
+			Raw:                     qlog.RawInfo{Length: int(packet.Size())},
+			DatagramPayloadChecksum: checksum,
+			Trigger:                 qlog.PacketDropDOSPrevention,
+		},
+	}, eventRecorder.Events(qlog.PacketDropped{}))
 }
