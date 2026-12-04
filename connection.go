@@ -1078,10 +1078,16 @@ func (c *Conn) handleOnePacket(rp receivedPacket, datagramPayloadChecksum qlog.D
 	c.sentPacketHandler.ReceivedBytes(rp.Size(), rp.rcvTime)
 
 	if wire.IsVersionNegotiationPacket(rp.data) {
-		return false, c.handleVersionNegotiationPacket(rp)
+		err := c.handleVersionNegotiationPacket(rp)
+		if rp.buffer != nil {
+			rp.buffer.Decrement()
+			rp.buffer.MaybeRelease()
+		}
+		return false, err
 	}
 
 	var counter uint8
+	var handedToHandler bool
 	var lastConnID protocol.ConnectionID
 	data := rp.data
 	p := rp
@@ -1164,8 +1170,10 @@ func (c *Conn) handleOnePacket(rp receivedPacket, datagramPayloadChecksum qlog.D
 
 			p.data = packetData
 
+			handedToHandler = true
 			processed, err := c.handleLongHeaderPacket(p, hdr, datagramPayloadChecksum)
 			if err != nil {
+				p.buffer.MaybeRelease()
 				return false, err
 			}
 			if processed {
@@ -1176,8 +1184,10 @@ func (c *Conn) handleOnePacket(rp receivedPacket, datagramPayloadChecksum qlog.D
 			if counter > 0 {
 				p.buffer.Split()
 			}
+			handedToHandler = true
 			processed, err := c.handleShortHeaderPacket(p, counter > 0, datagramPayloadChecksum)
 			if err != nil {
+				p.buffer.MaybeRelease()
 				return false, err
 			}
 			if processed {
@@ -1187,6 +1197,9 @@ func (c *Conn) handleOnePacket(rp receivedPacket, datagramPayloadChecksum qlog.D
 		}
 	}
 
+	if !handedToHandler {
+		p.buffer.Decrement()
+	}
 	p.buffer.MaybeRelease()
 	c.blocked = blockModeNone
 	return wasProcessed, nil
