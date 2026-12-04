@@ -76,7 +76,11 @@ func wrapConn(pc net.PacketConn, disableGSO bool) (rawConn, error) {
 		utils.DefaultLogger.Infof("PacketConn is not a net.UDPConn. Disabling optimizations possible on UDP connections.")
 		return &basicConn{PacketConn: pc, supportsDF: supportsDF}, nil
 	}
-	return newConn(c, supportsDF, disableGSO)
+	wrapped, err := newConn(c, supportsDF, disableGSO)
+	if err != nil {
+		return nil, err
+	}
+	return maybeWrapGRO(c, wrapped), nil
 }
 
 // The basicConn is the most trivial implementation of a rawConn.
