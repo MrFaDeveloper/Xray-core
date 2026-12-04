@@ -172,10 +172,11 @@ type Conn struct {
 	oneRTTStream        *cryptoStream // only set for the server
 	cryptoStreamHandler cryptoStreamHandler
 
-	notifyReceivedPacket chan struct{}
-	sendingScheduled     chan struct{}
-	receivedPacketMx     sync.Mutex
-	receivedPackets      ringbuffer.RingBuffer[receivedPacket]
+	notifyReceivedPacket  chan struct{}
+	sendingScheduled      chan struct{}
+	receivedPacketMx      sync.Mutex
+	receivedPackets       ringbuffer.RingBuffer[receivedPacket]
+	receivedPacketsClosed bool // guarded by receivedPacketMx
 
 	// closeChan is used to notify the run loop that it should terminate
 	closeChan chan struct{}
@@ -589,6 +590,7 @@ func (c *Conn) run() (err error) {
 		c.receivedPacketMx.Lock()
 		defer c.receivedPacketMx.Unlock()
 
+		c.receivedPacketsClosed = true
 		for !c.receivedPackets.Empty() {
 			p := c.receivedPackets.PopFront()
 			p.buffer.Decrement()
@@ -2003,6 +2005,14 @@ func (c *Conn) handleFrame(
 // handlePacket is called by the server with a new packet
 func (c *Conn) handlePacket(p receivedPacket) {
 	c.receivedPacketMx.Lock()
+	if c.receivedPacketsClosed {
+		if p.buffer != nil {
+			p.buffer.Decrement()
+			p.buffer.MaybeRelease()
+		}
+		c.receivedPacketMx.Unlock()
+		return
+	}
 	// Discard packets once the amount of queued packets is larger than
 	// the channel size, protocol.MaxConnUnprocessedPackets
 	if c.receivedPackets.Len() >= protocol.MaxConnUnprocessedPackets {
