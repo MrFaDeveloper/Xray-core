@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -831,6 +832,129 @@ func TestServerClose(t *testing.T) {
 		require.ErrorIs(t, err, ErrServerClosed)
 		require.ErrorIs(t, err, net.ErrClosed)
 	}
+}
+
+func newReceiveQueueCloseTestServer(onClose func(), readerExited bool) *baseServer {
+	server := &baseServer{
+		receivedPackets: make(chan receivedPacket, 4),
+		errorChan:       make(chan struct{}),
+		running:         make(chan struct{}),
+		stopAccepting:   make(chan struct{}),
+		zeroRTTQueues:   make(map[protocol.ConnectionID]*zeroRTTQueue),
+		onClose:         onClose,
+	}
+	if readerExited {
+		close(server.running)
+	}
+	return server
+}
+
+func cleanupReceivedPacketQueue(server *baseServer, buffers ...*packetBuffer) {
+	for {
+		select {
+		case packet := <-server.receivedPackets:
+			if packet.buffer != nil {
+				packet.buffer.Decrement()
+				packet.buffer.MaybeRelease()
+			}
+		default:
+			for _, buffer := range buffers {
+				for buffer.refCount > 1 {
+					buffer.Decrement()
+				}
+				if buffer.refCount > 0 {
+					buffer.Release()
+				}
+			}
+			return
+		}
+	}
+}
+
+func TestServerCloseDrainsReceivedPacketsAfterOnCloseBoundary(t *testing.T) {
+	var producerLock sync.Mutex
+	producerAttached := true
+	server := newReceiveQueueCloseTestServer(nil, true)
+	preClose := getPacketBuffer()
+	preClose.Split() // Keep the test's sentinel reference through the close drain.
+	lastAccepted := getPacketBuffer()
+	lastAccepted.Split()
+	t.Cleanup(func() { cleanupReceivedPacketQueue(server, preClose, lastAccepted) })
+
+	producerLock.Lock()
+	require.True(t, producerAttached, "producer must be attached before the close boundary")
+	server.receivedPackets <- receivedPacket{buffer: preClose}
+	producerLock.Unlock()
+	server.onClose = func() {
+		// Model a producer that acquired its admission lock before detach and
+		// completes its final accepted enqueue at the onClose boundary.
+		producerLock.Lock()
+		defer producerLock.Unlock()
+		if !producerAttached {
+			t.Fatal("server detached before the final admitted packet was enqueued")
+		}
+		select {
+		case <-server.running:
+		default:
+			t.Fatal("onClose ran before the receive loop exited")
+		}
+		server.receivedPackets <- receivedPacket{buffer: lastAccepted}
+		producerAttached = false
+	}
+
+	require.Equal(t, 2, preClose.refCount)
+	require.NoError(t, server.Close())
+	require.Equal(t, 1, preClose.refCount, "close must release the queued packet's lease")
+	require.Equal(t, 1, lastAccepted.refCount, "close must release the final admitted packet's lease")
+	require.Zero(t, len(server.receivedPackets), "server close must leave the receive queue empty")
+}
+
+func TestTransportCloseDrainsReceivedPacketsAfterServerDetach(t *testing.T) {
+	server := newReceiveQueueCloseTestServer(nil, false)
+	first := getPacketBuffer()
+	first.Split()
+	second := getPacketBuffer()
+	second.Split()
+	server.receivedPackets <- receivedPacket{buffer: first}
+	server.receivedPackets <- receivedPacket{buffer: second}
+
+	transport := &Transport{Conn: newUDPConnLocalhost(t), server: server}
+	closeDone := make(chan struct{})
+	var releaseReader sync.Once
+	release := func() { releaseReader.Do(func() { close(server.running) }) }
+	var closeErr error
+	t.Cleanup(func() {
+		release()
+		<-closeDone
+		cleanupReceivedPacketQueue(server, first, second)
+	})
+	go func() {
+		closeErr = transport.Close()
+		close(closeDone)
+	}()
+
+	select {
+	case <-server.errorChan:
+		// server.close has started. Keep its receive-loop wait blocked until
+		// the transport-detach assertion below has been observed.
+	case <-time.After(time.Second):
+		t.Fatal("transport close did not enter server close")
+	}
+	transport.mutex.Lock()
+	detached := transport.server == nil
+	transport.mutex.Unlock()
+	require.True(t, detached, "Transport.Close must detach the server before draining it")
+	release()
+	select {
+	case <-closeDone:
+	case <-time.After(time.Second):
+		t.Fatal("transport close did not finish")
+	}
+	require.NoError(t, closeErr)
+
+	require.Equal(t, 1, first.refCount, "transport close must release the first queued lease")
+	require.Equal(t, 1, second.refCount, "transport close must release the second queued lease")
+	require.Zero(t, len(server.receivedPackets), "transport close must leave the receive queue empty")
 }
 
 func TestServerGetConfigForClientAccept(t *testing.T) {
