@@ -954,6 +954,12 @@ func (s *baseServer) handleNewConn(conn *wrappedConn) {
 }
 
 func (s *baseServer) sendRetry(p rejectedPacket) {
+	if p.buffer != nil {
+		defer func() {
+			p.buffer.Decrement()
+			p.buffer.MaybeRelease()
+		}()
+	}
 	if err := s.sendRetryPacket(p); err != nil {
 		s.logger.Debugf("Error sending Retry packet: %s", err)
 	}
