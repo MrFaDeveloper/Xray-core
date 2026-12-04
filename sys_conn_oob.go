@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"strconv"
 	"sync"
 	"syscall"
@@ -68,7 +69,10 @@ type oobConn struct {
 	OOBCapablePacketConn
 	batchConn batchConn
 
-	readPos uint8
+	readPos           uint8
+	underfilledReads  uint8
+	adaptiveReadBatch bool
+	readBatchSize     int
 	// Packets received from the kernel, but not yet returned by ReadPacket().
 	messages []ipv4.Message
 	buffers  [batchSize]*packetBuffer
@@ -129,10 +133,13 @@ func newConn(c OOBCapablePacketConn, supportsDF bool, disableGSO bool) (*oobConn
 	// to make use of the optimisation. Otherwise, ipv4.NewPacketConn would unwrap the file descriptor
 	// via SyscallConn(), and read it that way, which might not be what the caller wants.
 	var bc batchConn
+	var adaptiveReadBatch bool
 	if ibc, ok := c.(batchConn); ok {
 		bc = ibc
 	} else {
 		bc = ipv4.NewPacketConn(c)
+		_, isUDP := c.(*net.UDPConn)
+		adaptiveReadBatch = runtime.GOOS == "linux" && isUDP && os.Getenv("QUIC_GO_ENABLE_ADAPTIVE_UDP_RX_BATCH") == "1"
 	}
 
 	msgs := make([]ipv4.Message, batchSize)
@@ -143,6 +150,8 @@ func newConn(c OOBCapablePacketConn, supportsDF bool, disableGSO bool) (*oobConn
 	oobConn := &oobConn{
 		OOBCapablePacketConn: c,
 		batchConn:            bc,
+		adaptiveReadBatch:    adaptiveReadBatch,
+		readBatchSize:        batchSize,
 		messages:             msgs,
 		readPos:              batchSize,
 		cap: connCapabilities{
@@ -159,11 +168,27 @@ func newConn(c OOBCapablePacketConn, supportsDF bool, disableGSO bool) (*oobConn
 
 var invalidCmsgOnceV4, invalidCmsgOnceV6 sync.Once
 
+// Adjust the next ReadBatch request after a successful, nonempty refill.
+func (c *oobConn) updateReadBatchSize(n int) {
+	const shrinkAfter = 8
+	if c.readBatchSize > 2 && n <= c.readBatchSize/2 {
+		c.underfilledReads++
+		if c.underfilledReads == shrinkAfter {
+			c.readBatchSize /= 2
+			c.underfilledReads = 0
+		}
+		return
+	}
+	c.underfilledReads = 0
+	if n == c.readBatchSize {
+		c.readBatchSize = min(2*c.readBatchSize, batchSize)
+	}
+}
+
 func (c *oobConn) ReadPacket() (receivedPacket, error) {
 	if len(c.messages) == int(c.readPos) { // all messages read. Read the next batch of messages.
-		c.messages = c.messages[:batchSize]
-		// replace buffers data buffers up to the packet that has been consumed during the last ReadBatch call
-		for i := uint8(0); i < c.readPos; i++ {
+		// Replace every consumed buffer, including slots outside the next read window.
+		for i := range c.messages {
 			buffer := getPacketBuffer()
 			buffer.Data = buffer.Data[:protocol.MaxPacketBufferSize]
 			c.buffers[i] = buffer
@@ -171,11 +196,16 @@ func (c *oobConn) ReadPacket() (receivedPacket, error) {
 		}
 		c.readPos = 0
 
-		n, err := c.batchConn.ReadBatch(c.messages, 0)
+		n, err := c.batchConn.ReadBatch(c.messages[:c.readBatchSize], 0)
 		if n == 0 || err != nil {
+			c.messages = c.messages[:0]
+			c.underfilledReads = 0
 			return receivedPacket{}, err
 		}
 		c.messages = c.messages[:n]
+		if c.adaptiveReadBatch {
+			c.updateReadBatchSize(n)
+		}
 	}
 
 	msg := c.messages[c.readPos]
