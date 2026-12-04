@@ -45,15 +45,18 @@ func NewUploadQueue(maxPackets int) *uploadQueue {
 
 func (h *uploadQueue) Push(p Packet) error {
 	if h.reader.Load() != nil || (p.Reader != nil && !h.reader.CompareAndSwap(nil, p.Reader)) {
+		putPayloadBuffer(p.pooled)
 		return errors.New("h.reader already exists")
 	}
 	select {
-	case h.pushedPackets <- p: // no panic
+	case h.pushedPackets <- p:
+		// The queue owns p.pooled after the send, even if Push reports closure.
 		if h.closed.Done() {
 			return errors.New("packet queue closed")
 		}
 		return nil
 	case <-h.closed.Wait():
+		putPayloadBuffer(p.pooled)
 		return errors.New("packet queue closed")
 	}
 }
