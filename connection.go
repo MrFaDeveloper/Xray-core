@@ -1999,6 +1999,10 @@ func (c *Conn) handlePacket(p receivedPacket) {
 			})
 		}
 		c.receivedPacketMx.Unlock()
+		if p.buffer != nil {
+			p.buffer.Decrement()
+			p.buffer.MaybeRelease()
+		}
 		return
 	}
 	c.receivedPackets.PushBack(p)

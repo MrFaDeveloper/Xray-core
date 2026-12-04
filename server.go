@@ -394,8 +394,8 @@ func (s *baseServer) Addr() net.Addr {
 func (s *baseServer) handlePacket(p receivedPacket) {
 	select {
 	case s.receivedPackets <- p:
-	case <-s.errorChan:
 		return
+	case <-s.errorChan:
 	default:
 		s.logger.Debugf("Dropping packet from %s (%d bytes). Server receive queue full.", p.remoteAddr, p.Size())
 		if s.qlogger != nil {
@@ -404,6 +404,10 @@ func (s *baseServer) handlePacket(p receivedPacket) {
 				Trigger: qlog.PacketDropDOSPrevention,
 			})
 		}
+	}
+	if p.buffer != nil {
+		p.buffer.Decrement()
+		p.buffer.MaybeRelease()
 	}
 }
 
