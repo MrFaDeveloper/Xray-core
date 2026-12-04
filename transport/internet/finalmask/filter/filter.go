@@ -53,12 +53,19 @@ func (f *filter) rejects(addr net.Addr) bool {
 	var ip net.IP
 	switch addr := addr.(type) {
 	case *net.TCPAddr:
-		ip = addr.IP
+		if addr != nil {
+			ip = addr.IP
+		}
 	case *net.UDPAddr:
-		ip = addr.IP
+		if addr != nil {
+			ip = addr.IP
+		}
 	case *net.IPAddr:
-		ip = addr.IP
-	default:
+		if addr != nil {
+			ip = addr.IP
+		}
+	}
+	if ip == nil {
 		// Unknown sources cannot satisfy an allowlist.
 		return f.allowed != nil
 	}

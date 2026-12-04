@@ -59,5 +59,5 @@ func (c *Config) WrapPacketConnServer(conn net.PacketConn, addr net.Addr, lc *fi
 	if f == nil {
 		return conn, nil
 	}
-	return &packetConn{PacketConn: conn, filter: f}, nil
+	return newServerPacketConn(conn, f), nil
 }
