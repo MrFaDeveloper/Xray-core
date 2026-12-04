@@ -2821,9 +2821,11 @@ func TestConnectionVersionNegotiationInvalidPackets(t *testing.T) {
 		tc.srcConnID,
 		[]protocol.Version{1234, protocol.Version1},
 	)
+	firstBuffer := vnp.buffer
 	wasProcessed, err := tc.conn.handleOnePacket(vnp, 0)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
+	require.Zero(t, firstBuffer.refCount)
 	require.Equal(t,
 		[]qlogwriter.Event{
 			qlog.PacketDropped{
@@ -2837,11 +2839,15 @@ func TestConnectionVersionNegotiationInvalidPackets(t *testing.T) {
 	require.True(t, mockCtrl.Satisfied())
 	eventRecorder.Clear()
 
-	// unparseable, since it's missing 2 bytes
+	// unparseable, since it's missing 2 bytes. The packet data is independent
+	// from packetBuffer, so the second direct call needs a fresh buffer lease.
 	vnp.data = vnp.data[:len(vnp.data)-2]
+	vnp.buffer = getPacketBuffer()
+	secondBuffer := vnp.buffer
 	wasProcessed, err = tc.conn.handleOnePacket(vnp, 0)
 	require.NoError(t, err)
 	require.False(t, wasProcessed)
+	require.Zero(t, secondBuffer.refCount)
 	require.Equal(t,
 		[]qlogwriter.Event{
 			qlog.PacketDropped{
