@@ -36,6 +36,8 @@ import (
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
+var packetUpInlinePrefix = platform.NewEnvFlag("xray.xhttp.packetup.inline.prefix").GetValueAsInt(0) == 1
+
 type requestHandler struct {
 	config         *Config
 	host           string
@@ -316,7 +318,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			}
 		}
 
-		var bodyPayload []byte
+		var bodyPayload, inlinePayload []byte
 		if dataPlacement == PlacementAuto || dataPlacement == PlacementBody {
 			var readErr error
 			if request.ContentLength > int64(scMaxEachPostBytes) {
@@ -325,10 +327,25 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 				return
 			}
 			if request.ContentLength > 0 {
-				bodyPayload = getPayloadBuffer(int(request.ContentLength))
+				bodyLen := int(request.ContentLength)
+				prefixLen := 0
+				if packetUpInlinePrefix && dataPlacement == PlacementAuto {
+					// Keep the usual read-before-size-check order for oversized mixed uploads.
+					room := scMaxEachPostBytes - bodyLen
+					if len(headerPayload) <= room && len(cookiePayload) <= room-len(headerPayload) {
+						prefixLen = len(headerPayload) + len(cookiePayload)
+					}
+				}
+				readBuffer := getPayloadBuffer(prefixLen + bodyLen)
+				if prefixLen > 0 {
+					inlinePayload = readBuffer
+					copy(inlinePayload, headerPayload)
+					copy(inlinePayload[len(headerPayload):], cookiePayload)
+				}
+				bodyPayload = readBuffer[prefixLen:]
 				_, readErr = io.ReadFull(request.Body, bodyPayload)
 				if readErr != nil {
-					putPayloadBuffer(bodyPayload)
+					putPayloadBuffer(readBuffer)
 				}
 			} else {
 				bodyPayload, readErr = buf.ReadAllToBytes(io.LimitReader(request.Body, int64(scMaxEachPostBytes)+1))
@@ -356,13 +373,15 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 				payload = headerPayload
 			case len(headerPayload) == 0 && len(bodyPayload) == 0:
 				payload = cookiePayload
+			case inlinePayload != nil:
+				payload = inlinePayload
 			default:
 				payload = slices.Concat(headerPayload, cookiePayload, bodyPayload)
 				putPayloadBuffer(bodyPayload)
 			}
 		}
-		var pooled []byte
-		if len(bodyPayload) > 0 && len(payload) > 0 && &payload[0] == &bodyPayload[0] {
+		pooled := inlinePayload
+		if pooled == nil && len(bodyPayload) > 0 && len(payload) > 0 && &payload[0] == &bodyPayload[0] {
 			pooled = bodyPayload
 		}
 
@@ -374,6 +393,7 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 
 		seq, err := strconv.ParseUint(seqStr, 10, 64)
 		if err != nil {
+			putPayloadBuffer(inlinePayload)
 			errors.LogInfoInner(context.Background(), err, "failed to upload (ParseUint)")
 			writer.WriteHeader(http.StatusInternalServerError)
 			return
