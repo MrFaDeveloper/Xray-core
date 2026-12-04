@@ -373,6 +373,20 @@ func (s *baseServer) close(e error, transportClose bool) {
 		s.onClose()
 	}
 
+	// The receive loop has exited and the transport no longer sends packets to this server.
+drainReceivedPackets:
+	for {
+		select {
+		case p := <-s.receivedPackets:
+			if p.buffer != nil {
+				p.buffer.Decrement()
+				p.buffer.MaybeRelease()
+			}
+		default:
+			break drainReceivedPackets
+		}
+	}
+
 	// wait until all handshakes in flight have terminated
 	s.handshakingCount.Wait()
 	close(s.stopAccepting)
