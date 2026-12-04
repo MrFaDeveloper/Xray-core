@@ -580,6 +580,11 @@ func (c *Conn) run() (err error) {
 	defer func() { c.ctxCancel(err) }()
 
 	defer func() {
+		releaseUndecryptablePackets(c.undecryptablePackets)
+		c.undecryptablePackets = nil
+		releaseUndecryptablePackets(c.undecryptablePacketsToProcess)
+		c.undecryptablePacketsToProcess = nil
+
 		// drain queued packets that will never be processed
 		c.receivedPacketMx.Lock()
 		defer c.receivedPacketMx.Unlock()
@@ -635,10 +640,11 @@ runLoop:
 			var processedUndecryptablePacket bool
 			queue := c.undecryptablePacketsToProcess
 			c.undecryptablePacketsToProcess = nil
-			for _, p := range queue {
+			for i, p := range queue {
 				processed, err := c.handleOnePacket(p.receivedPacket, p.checksum)
 				if err != nil {
 					c.setCloseError(&closeError{err: err})
+					releaseUndecryptablePackets(queue[i+1:])
 					break runLoop
 				}
 				if processed {
@@ -958,6 +964,7 @@ func (c *Conn) handleHandshakeComplete(now monotime.Time) error {
 	defer close(c.handshakeCompleteChan)
 	// Once the handshake completes, we have derived 1-RTT keys.
 	// There's no point in queueing undecryptable packets for later decryption anymore.
+	releaseUndecryptablePackets(c.undecryptablePackets)
 	c.undecryptablePackets = nil
 
 	c.connIDManager.SetHandshakeComplete()
@@ -3007,6 +3014,13 @@ func (c *Conn) scheduleSending() {
 	select {
 	case c.sendingScheduled <- struct{}{}:
 	default:
+	}
+}
+
+func releaseUndecryptablePackets(packets []receivedPacketWithChecksum) {
+	for _, p := range packets {
+		p.buffer.Decrement()
+		p.buffer.MaybeRelease()
 	}
 }
 
