@@ -311,6 +311,7 @@ func (s *baseServer) runSendQueue() {
 	for {
 		select {
 		case <-s.running:
+			s.discardQueuedResponses()
 			return
 		case p := <-s.versionNegotiationQueue:
 			s.maybeSendVersionNegotiationPacket(p)
@@ -320,6 +321,29 @@ func (s *baseServer) runSendQueue() {
 			s.sendConnectionRefused(p)
 		case p := <-s.retryQueue:
 			s.sendRetry(p)
+		}
+	}
+}
+
+// The receive loop is the only producer and has exited before this is called.
+func (s *baseServer) discardQueuedResponses() {
+	for {
+		var buf *packetBuffer
+		select {
+		case p := <-s.versionNegotiationQueue:
+			buf = p.buffer
+		case p := <-s.invalidTokenQueue:
+			buf = p.buffer
+		case p := <-s.connectionRefusedQueue:
+			buf = p.buffer
+		case p := <-s.retryQueue:
+			buf = p.buffer
+		default:
+			return
+		}
+		if buf != nil {
+			buf.Decrement()
+			buf.MaybeRelease()
 		}
 	}
 }
