@@ -1210,6 +1210,99 @@ func TestServer0RTTReordering(t *testing.T) {
 	}
 }
 
+func newInMemory0RTTServer(t *testing.T, config *Config) *baseServer {
+	t.Helper()
+	s := &baseServer{
+		tr:               &packetHandlerMap{},
+		acceptEarlyConns: true,
+		config:           populateConfig(config),
+		logger:           utils.DefaultLogger,
+		zeroRTTQueues:    make(map[protocol.ConnectionID]*zeroRTTQueue),
+		receivedPackets:  make(chan receivedPacket),
+		errorChan:        make(chan struct{}),
+		running:          make(chan struct{}),
+		stopAccepting:    make(chan struct{}),
+		onClose:          func() {},
+	}
+	go s.run()
+	return s
+}
+
+func getServer0RTTPacket(t *testing.T, remoteAddr net.Addr, srcConnID, destConnID protocol.ConnectionID) receivedPacket {
+	t.Helper()
+	p := getLongHeaderPacket(t, remoteAddr, &wire.ExtendedHeader{
+		Header: wire.Header{
+			Type:             protocol.PacketType0RTT,
+			SrcConnectionID:  srcConnID,
+			DestConnectionID: destConnID,
+			Length:           100,
+			Version:          protocol.Version1,
+		},
+		PacketNumberLen: protocol.PacketNumberLen4,
+	}, make([]byte, 100))
+	return p
+}
+
+func TestServer0RTTRejectReleasesOnlyMatchingQueue(t *testing.T) {
+	remoteAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 42}
+	queuedID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
+	unrelatedID := protocol.ParseConnectionID([]byte{8, 7, 6, 5, 4, 3, 2, 1})
+	srcConnID := protocol.ParseConnectionID([]byte{5, 4, 3, 2, 1})
+	queueTime := monotime.Now()
+
+	server := newInMemory0RTTServer(t, &Config{
+		GetConfigForClient: func(*ClientInfo) (*Config, error) {
+			return nil, errors.New("reject test Initial")
+		},
+	})
+	first := getServer0RTTPacket(t, remoteAddr, srcConnID, queuedID)
+	second := getServer0RTTPacket(t, remoteAddr, srcConnID, queuedID)
+	unrelated := getServer0RTTPacket(t, remoteAddr, srcConnID, unrelatedID)
+	first.rcvTime, second.rcvTime, unrelated.rcvTime = queueTime, queueTime, queueTime
+	require.True(t, server.handlePacketImpl(first))
+	require.True(t, server.handlePacketImpl(second))
+	require.True(t, server.handlePacketImpl(unrelated))
+	require.Equal(t, 1, first.buffer.refCount)
+	require.Equal(t, 1, second.buffer.refCount)
+	require.Equal(t, 1, unrelated.buffer.refCount)
+
+	initial := getValidInitialPacket(t, remoteAddr, srcConnID, queuedID)
+	initial.rcvTime = queueTime
+	require.True(t, server.handlePacketImpl(initial))
+
+	require.Zero(t, first.buffer.refCount)
+	require.Zero(t, second.buffer.refCount)
+	require.Equal(t, 1, unrelated.buffer.refCount, "discard must leave another connection's queue owned")
+	require.NotContains(t, server.zeroRTTQueues, queuedID)
+	require.Contains(t, server.zeroRTTQueues, unrelatedID)
+	require.Zero(t, initial.buffer.refCount, "rejected Initial is independently released")
+
+	require.NoError(t, server.Close())
+	require.Zero(t, unrelated.buffer.refCount, "Close drains the remaining server-owned queue")
+	require.Empty(t, server.zeroRTTQueues)
+}
+
+func TestServerTransportCloseReleasesOutstanding0RTTQueues(t *testing.T) {
+	remoteAddr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 42}
+	connID := protocol.ParseConnectionID([]byte{1, 2, 3, 4, 5, 6, 7, 8})
+	srcConnID := protocol.ParseConnectionID([]byte{5, 4, 3, 2, 1})
+	queueTime := monotime.Now()
+	server := newInMemory0RTTServer(t, nil)
+	first := getServer0RTTPacket(t, remoteAddr, srcConnID, connID)
+	second := getServer0RTTPacket(t, remoteAddr, srcConnID, connID)
+	first.rcvTime, second.rcvTime = queueTime, queueTime
+	require.True(t, server.handlePacketImpl(first))
+	require.True(t, server.handlePacketImpl(second))
+	require.Len(t, server.zeroRTTQueues[connID].packets, 2)
+
+	server.close(errors.New("transport closed in test"), true)
+
+	require.Zero(t, first.buffer.refCount)
+	require.Zero(t, second.buffer.refCount)
+	require.Empty(t, server.zeroRTTQueues)
+	require.True(t, server.nextZeroRTTCleanup.IsZero())
+}
+
 func TestServer0RTTQueueing(t *testing.T) {
 	var eventRecorder events.Recorder
 	server := newTestServer(t, &serverOpts{
