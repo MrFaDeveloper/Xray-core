@@ -4,7 +4,6 @@ package splithttp
 // packets by a sequence number
 
 import (
-	"container/heap"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -100,7 +99,7 @@ func (h *uploadQueue) Read(b []byte) (int, error) {
 			}
 		}
 		if len(h.heap) != 0 && h.heap[0].Seq <= h.nextSeq {
-			p := heap.Pop(&h.heap).(Packet)
+			p := h.heap.pop()
 			if p.Seq == h.nextSeq {
 				h.pending, h.hasPending = p, true
 			} else if p.pooled != nil {
@@ -121,7 +120,7 @@ func (h *uploadQueue) Read(b []byte) (int, error) {
 			if p.Seq == h.nextSeq {
 				h.pending, h.hasPending = p, true
 			} else if p.Seq > h.nextSeq {
-				heap.Push(&h.heap, p)
+				h.heap.push(p)
 			} else if p.pooled != nil {
 				putPayloadBuffer(p.pooled)
 			}
@@ -131,26 +130,45 @@ func (h *uploadQueue) Read(b []byte) (int, error) {
 	}
 }
 
-// heap code directly taken from https://pkg.go.dev/container/heap
+// uploadHeap preserves container/heap's ordering for packets with equal Seq.
 type uploadHeap []Packet
 
-func (h uploadHeap) Len() int           { return len(h) }
-func (h uploadHeap) Less(i, j int) bool { return h[i].Seq < h[j].Seq }
-func (h uploadHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-
-func (h *uploadHeap) Push(x any) {
-	// Push and Pop use pointer receivers because they modify the slice's length,
-	// not just its contents.
-	*h = append(*h, x.(Packet))
+func (h *uploadHeap) push(p Packet) {
+	packets := append(*h, p)
+	child := len(packets) - 1
+	for child > 0 {
+		parent := (child - 1) / 2
+		if packets[parent].Seq <= p.Seq {
+			break
+		}
+		packets[child] = packets[parent]
+		child = parent
+	}
+	packets[child] = p
+	*h = packets
 }
 
-func (h *uploadHeap) Pop() any {
-	old := *h
-	n := len(old)
-	x := old[n-1]
-	old[n-1] = Packet{}
-	*h = old[0 : n-1]
-	return x
+func (h *uploadHeap) pop() Packet {
+	packets := *h
+	root := packets[0]
+	last := len(packets) - 1
+	replacement := packets[last]
+	parent := 0
+	for parent < last/2 {
+		child := 2*parent + 1
+		if right := child + 1; right < last && packets[right].Seq < packets[child].Seq {
+			child = right
+		}
+		if replacement.Seq <= packets[child].Seq {
+			break
+		}
+		packets[parent] = packets[child]
+		parent = child
+	}
+	packets[parent] = replacement
+	packets[last] = Packet{}
+	*h = packets[:last]
+	return root
 }
 
 // Payload buffers for packet-up POST bodies, pooled by power-of-two size
