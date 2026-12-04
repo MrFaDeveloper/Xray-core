@@ -201,9 +201,12 @@ func TestGROLoopbackGSOThreeDatagramsWithShortFinalSegment(t *testing.T) {
 	require.NoError(t, receiver.SetReadDeadline(time.Now().Add(time.Second)))
 	var got [][]byte
 	var receivedAt []time.Time
-	for range len(parts) {
+	for i := range len(parts) {
 		p, err := gro.ReadPacket()
 		require.NoError(t, err)
+		if i == 0 {
+			t.Logf("native_gro_coalesced=%t first_read_remaining_bytes=%d", len(gro.remaining) > 0, len(gro.remaining))
+		}
 		got = append(got, bytes.Clone(p.data))
 		receivedAt = append(receivedAt, p.rcvTime.ToTime())
 		p.buffer.Release()
