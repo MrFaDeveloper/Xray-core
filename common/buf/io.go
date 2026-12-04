@@ -60,19 +60,16 @@ func (r *TimeoutWrapperReader) ReadMultiBufferTimeout(duration time.Duration) (M
 			close(r.done)
 		}()
 	}
-	timeout := make(chan struct{})
-	go func() {
-		time.Sleep(duration)
-		close(timeout)
-	}()
+	timer := time.NewTimer(duration)
 	select {
 	case <-r.done:
+		timer.Stop()
 		r.done = nil
 		if r.Counter != nil {
 			r.Counter.Add(int64(r.mb.Len()))
 		}
 		return r.mb, r.err
-	case <-timeout:
+	case <-timer.C:
 		return nil, ErrReadTimeout
 	}
 }
