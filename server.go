@@ -363,6 +363,10 @@ func (s *baseServer) close(e error, transportClose bool) {
 	s.closeErr = e
 	close(s.errorChan)
 	<-s.running
+	for connID := range s.zeroRTTQueues {
+		s.discardZeroRTTQueue(connID)
+	}
+	s.nextZeroRTTCleanup = 0
 	s.closeMx.Unlock()
 
 	if !transportClose {
@@ -626,6 +630,15 @@ func (s *baseServer) handle0RTTPacket(p receivedPacket) bool {
 	return true
 }
 
+func (s *baseServer) discardZeroRTTQueue(connID protocol.ConnectionID) {
+	if q, ok := s.zeroRTTQueues[connID]; ok {
+		for _, p := range q.packets {
+			p.releaseBuffer()
+		}
+		delete(s.zeroRTTQueues, connID)
+	}
+}
+
 func (s *baseServer) cleanupZeroRTTQueues(now monotime.Time) {
 	// Iterate over all queues to find those that are expired.
 	// This is ok since we're placing a pretty low limit on the number of queues.
@@ -746,7 +759,7 @@ func (s *baseServer) handleInitialImpl(p receivedPacket, hdr *wire.Header) error
 
 	if token == nil && s.verifySourceAddress != nil && s.verifySourceAddress(p.remoteAddr) {
 		// Retry invalidates all 0-RTT packets sent.
-		delete(s.zeroRTTQueues, hdr.DestConnectionID)
+		s.discardZeroRTTQueue(hdr.DestConnectionID)
 		select {
 		case s.retryQueue <- rejectedPacket{receivedPacket: p, hdr: hdr}:
 		default:
@@ -845,7 +858,7 @@ func (s *baseServer) handleInitialImpl(p receivedPacket, hdr *wire.Header) error
 	// under normal circumstances the packet would just be routed to that connection.
 	// The only time this collision will occur if we receive the two Initial packets at the same time.
 	if added := s.tr.AddWithConnID(hdr.DestConnectionID, connID, conn); !added {
-		delete(s.zeroRTTQueues, hdr.DestConnectionID)
+		s.discardZeroRTTQueue(hdr.DestConnectionID)
 		conn.closeWithTransportError(ConnectionRefused)
 		return nil
 	}
@@ -863,7 +876,7 @@ func (s *baseServer) handleInitialImpl(p receivedPacket, hdr *wire.Header) error
 }
 
 func (s *baseServer) refuseNewConn(p receivedPacket, hdr *wire.Header) {
-	delete(s.zeroRTTQueues, hdr.DestConnectionID)
+	s.discardZeroRTTQueue(hdr.DestConnectionID)
 	select {
 	case s.connectionRefusedQueue <- rejectedPacket{receivedPacket: p, hdr: hdr}:
 	default:
