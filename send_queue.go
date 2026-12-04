@@ -58,6 +58,7 @@ func (h *sendQueue) Send(p *packetBuffer, gsoSize uint16, ecn protocol.ECN) {
 			}
 		}
 	case <-h.runStopped:
+		p.Release()
 	default:
 		panic("sendQueue.Send would have blocked")
 	}
@@ -65,6 +66,7 @@ func (h *sendQueue) Send(p *packetBuffer, gsoSize uint16, ecn protocol.ECN) {
 
 func (h *sendQueue) SendProbe(p *packetBuffer, addr net.Addr, info packetInfo) {
 	h.conn.WriteTo(p.Data, addr, info)
+	p.Release()
 }
 
 func (h *sendQueue) WouldBlock() bool {
@@ -88,7 +90,9 @@ func (h *sendQueue) Run() error {
 			// make sure that all queued packets are actually sent out
 			shouldClose = true
 		case e := <-h.queue:
-			if err := h.conn.Write(e.buf.Data, e.gsoSize, e.ecn); err != nil {
+			err := h.conn.Write(e.buf.Data, e.gsoSize, e.ecn)
+			e.buf.Release()
+			if err != nil {
 				// This additional check enables:
 				// 1. Checking for "datagram too large" message from the kernel, as such,
 				// 2. Path MTU discovery,and
@@ -98,7 +102,6 @@ func (h *sendQueue) Run() error {
 					return err
 				}
 			}
-			e.buf.Release()
 			select {
 			case h.available <- struct{}{}:
 			default:
