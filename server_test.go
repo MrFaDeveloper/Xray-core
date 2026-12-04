@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 type testServer struct{ *baseServer }
@@ -869,6 +870,126 @@ func cleanupReceivedPacketQueue(server *baseServer, buffers ...*packetBuffer) {
 			return
 		}
 	}
+}
+
+func TestDiscardQueuedResponsesReleasesAllResponseLeases(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	conn := NewMockRawConn(ctrl)
+	var writes int
+	conn.EXPECT().WritePacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func([]byte, net.Addr, []byte, uint16, protocol.ECN) (int, error) {
+			writes++
+			return 0, nil
+		},
+	).AnyTimes()
+
+	server := &baseServer{
+		conn:                    conn,
+		versionNegotiationQueue: make(chan receivedPacket, 1),
+		invalidTokenQueue:       make(chan rejectedPacket, 1),
+		connectionRefusedQueue:  make(chan rejectedPacket, 1),
+		retryQueue:              make(chan rejectedPacket, 1),
+	}
+	buffers := []*packetBuffer{getPacketBuffer(), getPacketBuffer(), getPacketBuffer(), getPacketBuffer()}
+	for _, buf := range buffers {
+		buf.Split() // Keep the test's sentinel reference through the queue drain.
+	}
+	server.versionNegotiationQueue <- receivedPacket{buffer: buffers[0]}
+	server.invalidTokenQueue <- rejectedPacket{receivedPacket: receivedPacket{buffer: buffers[1]}}
+	server.connectionRefusedQueue <- rejectedPacket{receivedPacket: receivedPacket{buffer: buffers[2]}}
+	server.retryQueue <- rejectedPacket{receivedPacket: receivedPacket{buffer: buffers[3]}}
+	t.Cleanup(func() {
+		cleanup := func(buf *packetBuffer) {
+			for buf.refCount > 1 {
+				buf.Decrement()
+			}
+			if buf.refCount == 1 {
+				buf.Release()
+			}
+		}
+		for {
+			select {
+			case p := <-server.versionNegotiationQueue:
+				if p.buffer != nil {
+					p.buffer.Decrement()
+					p.buffer.MaybeRelease()
+				}
+			case p := <-server.invalidTokenQueue:
+				if p.buffer != nil {
+					p.buffer.Decrement()
+					p.buffer.MaybeRelease()
+				}
+			case p := <-server.connectionRefusedQueue:
+				if p.buffer != nil {
+					p.buffer.Decrement()
+					p.buffer.MaybeRelease()
+				}
+			case p := <-server.retryQueue:
+				if p.buffer != nil {
+					p.buffer.Decrement()
+					p.buffer.MaybeRelease()
+				}
+			default:
+				for _, buf := range buffers {
+					cleanup(buf)
+				}
+				return
+			}
+		}
+	})
+
+	for _, buf := range buffers {
+		require.Equal(t, 2, buf.refCount)
+	}
+
+	// runSendQueue calls this after the receive loop has exited. Calling the
+	// drain directly avoids making the test depend on select scheduling.
+	server.discardQueuedResponses()
+
+	for _, buf := range buffers {
+		require.Equal(t, 1, buf.refCount, "each queued response must release exactly its queue lease")
+		buf.Release()
+	}
+	require.Zero(t, len(server.versionNegotiationQueue))
+	require.Zero(t, len(server.invalidTokenQueue))
+	require.Zero(t, len(server.connectionRefusedQueue))
+	require.Zero(t, len(server.retryQueue))
+	require.Zero(t, writes, "discarding queued responses must not send packets")
+}
+
+type failingRetryConnectionIDGenerator struct{ err error }
+
+func (g failingRetryConnectionIDGenerator) GenerateConnectionID() (ConnectionID, error) {
+	return ConnectionID{}, g.err
+}
+
+func (failingRetryConnectionIDGenerator) ConnectionIDLen() int { return 8 }
+
+func TestSendRetryReleasesReceivedBufferOnCIDGenerationError(t *testing.T) {
+	buf := getPacketBuffer()
+	buf.Split() // The handler owns one lease; the test retains the sentinel.
+	t.Cleanup(func() {
+		for buf.refCount > 1 {
+			buf.Decrement()
+		}
+		if buf.refCount == 1 {
+			buf.Release()
+		}
+	})
+
+	server := &baseServer{
+		connIDGenerator: failingRetryConnectionIDGenerator{err: errors.New("forced CID generation failure")},
+		logger:          utils.DefaultLogger,
+	}
+	server.sendRetry(rejectedPacket{
+		receivedPacket: receivedPacket{buffer: buf},
+		hdr: &wire.Header{
+			Type:    protocol.PacketTypeInitial,
+			Version: protocol.Version1,
+		},
+	})
+
+	require.Equal(t, 1, buf.refCount, "sendRetry must release its input lease even when CID generation fails")
 }
 
 func TestServerCloseDrainsReceivedPacketsAfterOnCloseBoundary(t *testing.T) {
