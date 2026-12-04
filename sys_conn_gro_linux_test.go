@@ -43,6 +43,20 @@ func setTestUDPGRO(t *testing.T, c *net.UDPConn, enabled bool) bool {
 	return (actual != 0) == enabled
 }
 
+func testUDPGROEnabled(t *testing.T, c *net.UDPConn) bool {
+	t.Helper()
+	raw, err := c.SyscallConn()
+	require.NoError(t, err)
+	var actual int
+	var optionErr error
+	err = raw.Control(func(fd uintptr) {
+		actual, optionErr = unix.GetsockoptInt(int(fd), unix.SOL_UDP, unix.UDP_GRO)
+	})
+	require.NoError(t, err)
+	require.NoError(t, optionErr)
+	return actual != 0
+}
+
 func groTestControl(size uint32, bodyLen int) []byte {
 	b := make([]byte, unix.CmsgSpace(bodyLen))
 	h := (*unix.Cmsghdr)(unsafe.Pointer(&b[0]))
@@ -98,22 +112,22 @@ func TestGROOptInRequiresCallerEnabledSocketAndIsDisabledByDefault(t *testing.T)
 		t.Skip("kernel UDP_GRO option is unavailable")
 	}
 	t.Setenv("QUIC_GO_ENABLE_UDP_GRO_RX", "")
-	wrapped, err := newConn(udp, true, true)
+	wrapped, err := wrapConn(udp, true)
 	require.NoError(t, err)
 	_, enabledByDefault := wrapped.(*groConn)
 	require.False(t, enabledByDefault)
 
 	t.Setenv("QUIC_GO_ENABLE_UDP_GRO_RX", "1")
-	wrapped, err = newConn(udp, true, true)
+	wrapped, err = wrapConn(udp, true)
 	require.NoError(t, err)
 	_, enabledWithoutSocketOpt := wrapped.(*groConn)
 	require.False(t, enabledWithoutSocketOpt, "quic-go must not change caller-owned UDP_GRO option")
-	require.True(t, setTestUDPGRO(t, udp, false), "wrapper unexpectedly enabled UDP_GRO")
+	require.False(t, testUDPGROEnabled(t, udp), "wrapper unexpectedly enabled UDP_GRO")
 
 	if !setTestUDPGRO(t, udp, true) {
 		t.Skip("kernel does not support caller enabling UDP_GRO")
 	}
-	wrapped, err = newConn(udp, true, true)
+	wrapped, err = wrapConn(udp, true)
 	require.NoError(t, err)
 	_, enabledWithCallerOption := wrapped.(*groConn)
 	require.True(t, enabledWithCallerOption)
@@ -127,7 +141,7 @@ func TestGROLoopbackOrdinaryZeroLengthAndDeadline(t *testing.T) {
 		t.Skip("kernel UDP_GRO is unavailable")
 	}
 	t.Setenv("QUIC_GO_ENABLE_UDP_GRO_RX", "1")
-	wrapped, err := newConn(receiver, true, true)
+	wrapped, err := wrapConn(receiver, true)
 	require.NoError(t, err)
 	gro, ok := wrapped.(*groConn)
 	require.True(t, ok)
@@ -172,7 +186,7 @@ func TestGROLoopbackGSOThreeDatagramsWithShortFinalSegment(t *testing.T) {
 		t.Skip("kernel UDP_GRO is unavailable")
 	}
 	t.Setenv("QUIC_GO_ENABLE_UDP_GRO_RX", "1")
-	wrapped, err := newConn(receiver, true, true)
+	wrapped, err := wrapConn(receiver, true)
 	require.NoError(t, err)
 	gro, ok := wrapped.(*groConn)
 	require.True(t, ok)
