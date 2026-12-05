@@ -1,0 +1,6 @@
+flowchart LR
+  client["Клиент"] --> transport["XHTTP / Hysteria2<br/>передача байтов"]
+  transport --> dispatcher["Dispatcher<br/>доступ и учёт"]
+  dispatcher --> exit["Выбранный<br/>выход"]
+  dispatcher --> stats["Статистика<br/>по маршруту"]
+  class dispatcher codexAccent

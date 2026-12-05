@@ -1,0 +1,6 @@
+flowchart LR
+  post["POST<br/>с номером"] --> now["Номер ожидаемый<br/>Читаем сразу"]
+  post --> wait["Есть пропуск<br/>Храним в очереди"]
+  now --> read["Поток<br/>по порядку"]
+  wait --> read
+  class read codexAccent

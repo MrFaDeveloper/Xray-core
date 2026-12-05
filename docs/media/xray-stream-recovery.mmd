@@ -1,0 +1,5 @@
+flowchart LR
+  response["Цель ответила<br/>во время загрузки"] --> parallel["XHTTP читает тело<br/>и отдаёт ответ"]
+  parallel --> done["Обмен завершён<br/>Поток закрыт"]
+  parallel --> stop["Таймаут или отмена<br/>Обе стороны закрыты"]
+  class parallel codexAccent
