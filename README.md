@@ -1,249 +1,200 @@
-# Project X
+# DropConnect Xray-core
 
-[Project X](https://github.com/XTLS) originates from XTLS protocol, providing a set of network tools such as [Xray-core](https://github.com/XTLS/Xray-core) and [REALITY](https://github.com/XTLS/REALITY).
+**Публичный серверный форк Xray-core, совместимый с Remnawave.** В нём оптимизированы горячие пути XHTTP и Hysteria2, добавлены квоты, приоритеты и статистика по маршрутам, а сборка ядра привязана к проверяемому исходнику QUIC. Обычным клиентам для этих серверных изменений не требуется отдельный формат подписки или протокола.
 
-[README](https://github.com/XTLS/Xray-core#readme) is open, so feel free to submit your project [here](https://github.com/XTLS/Xray-core/pulls).
+| Что закреплено | Версия |
+|---|---|
+| Upstream Xray | [v26.11.9 · `676eaf66f8f0`](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9). Предыдущий стабильный клиент в матрице — [v26.10.31](https://github.com/XTLS/Xray-core/releases/tag/v26.10.31). |
+| Срез кода под этим описанием | [`2bb4052b817d`](https://github.com/MrFaDeveloper/Xray-core/commit/2bb4052b817d671b05135aa473122c642158b5f7). Относительно точного дерева upstream изменены **103 файла Xray**. |
+| Встроенный QUIC | [`6b8d255a12a4`](https://github.com/MrFaDeveloper/Xray-core/commit/6b8d255a12a452b51a084527eb474523644e775c) поверх [`184d081eef3e`](https://github.com/HyNetworks/quic-go/commit/184d081eef3e9edd5cb7c0ddf2460c91f2e6adb1). В этом сравнении изменены **16 файлов QUIC**. |
+| Линии и история | `main` и `optimized` содержат интеграцию поверх стабильной базы. История публичного форка сохраняет исходную линию и метки исследования. |
+| Что доказано измерениями | Для отдельных операций уменьшились аллокации и объём памяти на вызов. Для сборки V3 сквозное ускорение в сопоставимом A/B пока не подтверждено. [Условия и числовые данные](docs/MEASUREMENTS.md). |
 
-## Sponsors
+[Что меняется в ядре](#что-меняется-в-ядре) · [Квоты, тарифы и маршруты](#квоты-тарифы-и-маршруты) · [Результаты измерений](#результаты-измерений) · [Сравнение с форками](#сравнение-с-форками) · [Сборка и проверки](#сборка-и-проверки) · [Полный указатель изменений](docs/SOURCE-INDEX.md)
 
-[![Remnawave](https://github.com/user-attachments/assets/a22d34ae-01ee-441c-843a-85356748ed1e)](https://docs.rw)
+## Как устроен сервер
 
-[![Happ](https://github.com/user-attachments/assets/14055dab-e8bb-48bd-89e8-962709e4098e)](https://happ.su)
-
-[![BlancVPN](https://github.com/user-attachments/assets/9145ea7d-5da3-446e-8143-710dba4292c3)](https://blanc.link/VMTSDqW)
-
-[**Sponsor Xray-core**](https://github.com/XTLS/Xray-core/issues/3668)
-
-## Donation & NFTs
-
-### [Collect a Project X NFT to support the development of Project X!](https://opensea.io/item/ethereum/0x5ee362866001613093361eb8569d59c4141b76d1/1)
-
-[<img alt="Project X NFT" width="150px" src="https://raw2.seadn.io/ethereum/0x5ee362866001613093361eb8569d59c4141b76d1/7fa9ce900fb39b44226348db330e32/8b7fa9ce900fb39b44226348db330e32.svg" />](https://opensea.io/item/ethereum/0x5ee362866001613093361eb8569d59c4141b76d1/1)
-
-- **TRX(Tron)/USDT/USDC: `TNrDh5VSfwd4RPrwsohr6poyNTfFefNYan`**
-- **TON: `UQApeV-u2gm43aC1uP76xAC1m6vCylstaN1gpfBmre_5IyTH`**
-- **BTC: `1JpqcziZZuqv3QQJhZGNGBVdCBrGgkL6cT`**
-- **XMR: `4ABHQZ3yJZkBnLoqiKvb3f8eqUnX4iMPb6wdant5ZLGQELctcerceSGEfJnoCk6nnyRZm73wrwSgvZ2WmjYLng6R7sR67nq`**
-- **SOL/USDT/USDC: `3x5NuXHzB5APG6vRinPZcsUv5ukWUY1tBGRSJiEJWtZa`**
-- **ETH/USDT/USDC: `0xDc3Fe44F0f25D13CACb1C4896CD0D321df3146Ee`**
-- **Project X NFT: https://opensea.io/item/ethereum/0x5ee362866001613093361eb8569d59c4141b76d1/1**
-- **VLESS NFT: https://opensea.io/collection/vless**
-- **REALITY NFT: https://opensea.io/item/ethereum/0x5ee362866001613093361eb8569d59c4141b76d1/2**
-- **Related links: [VLESS Post-Quantum Encryption](https://github.com/XTLS/Xray-core/pull/5067), [XHTTP: Beyond REALITY](https://github.com/XTLS/Xray-core/discussions/4113), [Announcement of NFTs by Project X](https://github.com/XTLS/Xray-core/discussions/3633)**
-
-## License
-
-[Mozilla Public License Version 2.0](https://github.com/XTLS/Xray-core/blob/main/LICENSE)
-
-## Documentation
-
-[Project X Official Website](https://xtls.github.io)
-
-## Telegram
-
-[Project X](https://t.me/projectXray)
-
-[Project X Channel](https://t.me/projectXtls)
-
-[Project VLESS](https://t.me/projectVless) (Русский)
-
-[Project XHTTP](https://t.me/projectXhttp) (Persian)
-
-## Installation
-
-- Linux Script
-  - [XTLS/Xray-install](https://github.com/XTLS/Xray-install) (**Official**)
-  - [tempest](https://github.com/team-cloudchaser/tempest) (supports [`systemd`](https://systemd.io) and [OpenRC](https://github.com/OpenRC/openrc); Linux-only)
-- Docker
-  - [ghcr.io/xtls/xray-core](https://ghcr.io/xtls/xray-core) (**Official**)
-  - [teddysun/xray](https://hub.docker.com/r/teddysun/xray)
-  - [wulabing/xray_docker](https://github.com/wulabing/xray_docker)
-- Web Panel
-  - [Remnawave](https://github.com/remnawave/panel)
-  - [3X-UI](https://github.com/MHSanaei/3x-ui)
-  - [PasarGuard](https://github.com/PasarGuard/panel)
-  - [Xray-UI](https://github.com/qist/xray-ui)
-  - [X-Panel](https://github.com/xeefei/X-Panel)
-  - [Marzban](https://github.com/Gozargah/Marzban)
-  - [Hiddify](https://github.com/hiddify/Hiddify-Manager)
-  - [TX-UI](https://github.com/AghayeCoder/tx-ui)
-  - [CELERITY](https://github.com/ClickDevTech/CELERITY-panel)
-- One Click
-  - [Xray-REALITY](https://github.com/zxcvos/Xray-script), [xray-reality](https://github.com/sajjaddg/xray-reality), [reality-ezpz](https://github.com/aleskxyz/reality-ezpz)
-  - [Xray_bash_onekey](https://github.com/hello-yunshu/Xray_bash_onekey), [XTool](https://github.com/LordPenguin666/XTool), [VPainLess](https://github.com/vpainless/vpainless)
-  - [v2ray-agent](https://github.com/mack-a/v2ray-agent), [Xray_onekey](https://github.com/wulabing/Xray_onekey), [ProxySU](https://github.com/proxysu/ProxySU)
-- Magisk
-  - [Magic_V2Ray](https://github.com/vincentng295/Magic_V2Ray)
-  - [Xray_For_Magisk](https://github.com/E7KMbb/Xray_For_Magisk)
-- Homebrew
-  - `brew install xray`
-
-## Usage
-
-- Example
-  - [VLESS-XTLS-uTLS-REALITY](https://github.com/XTLS/REALITY#readme)
-  - [VLESS-TCP-XTLS-Vision](https://github.com/XTLS/Xray-examples/tree/main/VLESS-TCP-XTLS-Vision)
-  - [All-in-One-fallbacks-Nginx](https://github.com/XTLS/Xray-examples/tree/main/All-in-One-fallbacks-Nginx)
-- Xray-examples
-  - [XTLS/Xray-examples](https://github.com/XTLS/Xray-examples)
-  - [chika0801/Xray-examples](https://github.com/chika0801/Xray-examples)
-  - [lxhao61/integrated-examples](https://github.com/lxhao61/integrated-examples)
-- Tutorial
-  - [XTLS Vision](https://github.com/chika0801/Xray-install)
-  - [REALITY (English)](https://cscot.pages.dev/2023/03/02/Xray-REALITY-tutorial/)
-  - [XTLS-Iran-Reality (English)](https://github.com/SasukeFreestyle/XTLS-Iran-Reality)
-  - [Xray REALITY with 'steal oneself' (English)](https://computerscot.github.io/vless-xtls-utls-reality-steal-oneself.html)
-  - [Xray with WireGuard inbound (English)](https://g800.pages.dev/wireguard)
-
-## GUI Clients
-
-- OpenWrt
-  - [PassWall](https://github.com/Openwrt-Passwall/openwrt-passwall), [PassWall 2](https://github.com/Openwrt-Passwall/openwrt-passwall2)
-  - [ShadowSocksR Plus+](https://github.com/fw876/helloworld)
-  - [luci-app-xray](https://github.com/yichya/luci-app-xray) ([openwrt-xray](https://github.com/yichya/openwrt-xray))
-- Asuswrt-Merlin
-  - [XRAYUI](https://github.com/DanielLavrushin/asuswrt-merlin-xrayui)
-  - [fancyss](https://github.com/hq450/fancyss)
-- Windows
-  - [v2rayN](https://github.com/2dust/v2rayN)
-  - [Furious](https://github.com/LorenEteval/Furious)
-  - [Invisible Man - Xray](https://github.com/InvisibleManVPN/InvisibleMan-XRayClient)
-  - [AnyPortal](https://github.com/AnyPortal/AnyPortal)
-  - [GenyConnect](https://github.com/genyleap/GenyConnect)
-  - [OneXray](https://github.com/OneXray/OneXray)
-  - [XrayUI-dev](https://github.com/PhoenixNil/XrayUI-dev)
-- Android
-  - [v2rayNG](https://github.com/2dust/v2rayNG)
-  - [X-flutter](https://github.com/XTLS/X-flutter)
-  - [SaeedDev94/Xray](https://github.com/SaeedDev94/Xray)
-  - [SimpleXray](https://github.com/lhear/SimpleXray)
-  - [XrayFA](https://github.com/Q7DF1/XrayFA)
-  - [AnyPortal](https://github.com/AnyPortal/AnyPortal)
-  - [OneXray](https://github.com/OneXray/OneXray)
-  - [AsteriskNG](https://github.com/Asterisk4Magisk/AsteriskNG)
-- iOS & macOS arm64 & tvOS
-  - [Happ](https://apps.apple.com/app/happ-proxy-utility/id6504287215) | [Happ RU](https://apps.apple.com/ru/app/happ-proxy-utility-plus/id6746188973) | [Happ tvOS](https://apps.apple.com/us/app/happ-proxy-utility-for-tv/id6748297274)
-  - [Streisand](https://apps.apple.com/app/streisand/id6450534064)
-  - [OneXray](https://github.com/OneXray/OneXray)
-  - [INCY](https://apps.apple.com/en/app/incy/id6756943388)
-- macOS arm64 & x64
-  - [Happ](https://apps.apple.com/app/happ-proxy-utility/id6504287215) | [Happ RU](https://apps.apple.com/ru/app/happ-proxy-utility-plus/id6746188973)
-  - [V2rayU](https://github.com/yanue/V2rayU)
-  - [V2RayXS](https://github.com/tzmax/V2RayXS)
-  - [Furious](https://github.com/LorenEteval/Furious)
-  - [OneXray](https://github.com/OneXray/OneXray)
-  - [GoXRay](https://github.com/goxray/desktop)
-  - [AnyPortal](https://github.com/AnyPortal/AnyPortal)
-  - [v2rayN](https://github.com/2dust/v2rayN)
-  - [GenyConnect](https://github.com/genyleap/GenyConnect)
-  - [INCY](https://apps.apple.com/en/app/incy/id6756943388)
-- Linux
-  - [v2rayA](https://github.com/v2rayA/v2rayA)
-  - [Furious](https://github.com/LorenEteval/Furious)
-  - [GorzRay](https://github.com/ketetefid/GorzRay)
-  - [GoXRay](https://github.com/goxray/desktop)
-  - [AnyPortal](https://github.com/AnyPortal/AnyPortal)
-  - [v2rayN](https://github.com/2dust/v2rayN)
-  - [GenyConnect](https://github.com/genyleap/GenyConnect)
-  - [OneXray](https://github.com/OneXray/OneXray)
-- HarmonyOS
-  - [Hey](https://github.com/popsiclelmlm/Hey)
-
-## Others that support VLESS, XTLS, REALITY, XUDP, PLUX...
-
-- iOS & macOS arm64 & tvOS
-  - [Anywhere](https://github.com/NodePassProject/Anywhere)
-  - [Shadowrocket](https://apps.apple.com/app/shadowrocket/id932747118)
-  - [Loon](https://apps.apple.com/us/app/loon/id1373567447)
-  - [Egern](https://apps.apple.com/us/app/egern/id1616105820)
-  - [Quantumult X](https://apps.apple.com/us/app/quantumult-x/id1443988620)
-- Xray Tools
-  - [xray-knife](https://github.com/lilendian0x00/xray-knife)
-  - [xray-checker](https://github.com/kutovoys/xray-checker)
-- Xray Wrapper
-  - [XTLS/libXray](https://github.com/XTLS/libXray)
-  - [xtls-sdk](https://github.com/remnawave/xtls-sdk)
-  - [xtlsapi](https://github.com/hiddify/xtlsapi)
-  - [AndroidLibXrayLite](https://github.com/2dust/AndroidLibXrayLite)
-  - [flutter_vless](https://github.com/XIIIFOX/flutter_vless)
-  - [Xray-core-python](https://github.com/LorenEteval/Xray-core-python)
-  - [xray-api](https://github.com/XVGuardian/xray-api)
-- [XrayR](https://github.com/XrayR-project/XrayR)
-  - [XrayR-release](https://github.com/XrayR-project/XrayR-release)
-  - [XrayR-V2Board](https://github.com/missuo/XrayR-V2Board)
-- Cores
-  - [Amnezia VPN](https://github.com/amnezia-vpn)
-  - [mihomo](https://github.com/MetaCubeX/mihomo)
-  - [sing-box](https://github.com/SagerNet/sing-box)
-
-## Contributing
-
-[Code of Conduct](https://github.com/XTLS/Xray-core/blob/main/CODE_OF_CONDUCT.md)
-
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/XTLS/Xray-core)
-
-## Credits
-
-- [Xray-core v1.0.0](https://github.com/XTLS/Xray-core/releases/tag/v1.0.0) was forked from [v2fly-core 9a03cc5](https://github.com/v2fly/v2ray-core/commit/9a03cc5c98d04cc28320fcee26dbc236b3291256), and we have made & accumulated a huge number of enhancements over time, check [the release notes for each version](https://github.com/XTLS/Xray-core/releases).
-- For third-party projects used in [Xray-core](https://github.com/XTLS/Xray-core), check your local or [the latest go.mod](https://github.com/XTLS/Xray-core/blob/main/go.mod).
-
-### Bundled Third-Party Components Redistribution
-
-**Certain optional features dynamically load third-party components. These optional components are separate works distributed under their own licenses, and are bundled into the ZIP package for ease of use. Users may replace these components under the licenses from these components.**
-
-These components include:
-
-#### Wintun
-
-This distribution contains unmodified official precompiled and pre-signed Wintun binaries.
-
-- Project: Wintun
-- Copyright: Copyright (C) 2018-2021 WireGuard LLC. All Rights Reserved.
-- Redistribution License: Prebuilt Binaries License (PBL) bundled with official precompiled and pre-signed binaries from wintun.net
-- Component(s): wintun.dll
-- Source: https://www.wintun.net/
-- Included in:
-  - Windows x86 (windows-32, win7-32)
-  - Windows x86-64 (windows-64, win7-64)
-  - Windows AArch64 (windows-arm64)
-- Notes: Wintun is an optional runtime-loaded component only used for TUN inbound functionality on supported Windows platforms.
-
-## One-line Compilation
-
-### Windows (PowerShell)
-
-```powershell
-$env:CGO_ENABLED=0
-go build -o xray.exe -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -v ./main
+```mermaid
+flowchart LR
+  Client["Штатный клиент"] --> Transport["XHTTP H1/H2/H3 или Hysteria2"]
+  Transport --> Dispatcher["Xray Dispatcher"]
+  Dispatcher --> Policy["Квота WL, приоритет и egress-политика"]
+  Policy --> Out["Выход по выбранному маршруту"]
+  Dispatcher --> Stats["Байты и активные маршруты"]
+  Stats --> Panel["StatsService и агент panel-mod"]
+  Panel --> Policy
+  Transport --> QUIC["HTTP/3 и Hysteria2 используют закреплённый QUIC"]
 ```
 
-### Linux / macOS
+**Транспорт** отвечает за передачу байтов, таймеры, соединения и память. **Dispatcher** связывает поток с авторизованным пользователем и выбранным выходом, после чего применяет правила учёта и доступа. **Panel-mod** рассчитывает бизнес-политику и ведёт леджер, а ядро применяет полученную политику на пути трафика. Закреплённый QUIC собирается прямо из дерева репозитория.
+
+## Что меняется в ядре
+
+### XHTTP и HTTP/2
+
+| Изменение | Как работает и зачем | Где смотреть |
+|---|---|---|
+| Пакетное чтение и запись | После последовательных полных чтений транспорт переходит к пакетам до 64 КиБ. Write coalescer склеивает соседние буферы и сокращает записи и `Flush`. Один входной буфер передаётся напрямую. Для небольшой пачки используется резерв 64 КиБ, для большой остаётся до 256 КиБ. | [`common/buf/coalesce.go`](common/buf/coalesce.go), [соединение XHTTP](transport/internet/splithttp/connection.go) |
+| Нормальный порядок POST | Следующий пакет с ожидаемым номером сразу идёт в чтение. Временная очередь и операции с кучей нужны при пропуске номера. Частично прочитанный пакет сохраняет позицию, дублирующие и пустые пакеты возвращают память. | [`upload_queue.go`](transport/internet/splithttp/upload_queue.go) |
+| Переупорядочивание POST | Типизированная минимальная куча заменяет интерфейсные операции `container/heap`. Она сохраняет разбор одинаковых номеров, лимит очереди и очищает удалённый слот. Эффект измерен именно для пакетов, пришедших раньше отсутствующего номера. | [тест порядка и дубликатов](transport/internet/splithttp/upload_heap_test.go) |
+| Память POST и закрытие | Тело POST использует пул, а очередь явно принимает владение буфером. При отказе до постановки память возвращает производитель. После принятия её освобождает очередь, включая гонку с закрытием. | [`hub.go`](transport/internet/splithttp/hub.go), [тест закрытия](transport/internet/splithttp/upload_queue_reject_test.go) |
+| Фрагменты POST из заголовков и cookies | Индексы формируются без форматирования через reflection. Cookies читаются один раз, повторы сохраняют первое значение, а пропуск номера завершает чтение последовательности. Опциональный inline prefix собирает заголовки, cookies и тело, сохраняя порядок байтов. | [тесты фрагментов](transport/internet/splithttp/uplink_chunks_test.go) |
+| H1 с ранним ответом | Для HTTP/1.1 режим `stream-up` сохраняет возможность дочитать запрос, если сервер начал отправлять ответ до завершения upload. Это важно для живого дуплекса и потоков через обратный прокси. | [обработчик H1](transport/internet/splithttp/hub.go) |
+| Жизненный цикл XHTTP | Таймер padding прекращается при закрытии потока. Для сессии, ожидающей GET, таймер снимается при открытии download. Истечение и открытие согласованы атомарным состоянием. При просроченном рукопожатии VLESS закрываются обе части серверного потока. | [тест очистки](transport/internet/splithttp/session_reaping_test.go), [сквозной тест рукопожатия](testing/scenarios/xhttp_handshake_test.go) |
+| Управление потоком H2 | Приёмные окна по умолчанию составляют **8 МиБ на поток** и **16 МиБ на соединение**, соединение объявляет до **8 одновременных H2-потоков**. Окно позволяет держать больше байтов в пути, а лимит потоков ограничивает конкуренцию внутри одного соединения. | [`h2ServerConfig`](transport/internet/splithttp/hub.go) |
+| Управляемая выдача download | Отдельная серверная политика по listener-портам группирует небольшие записи. Порция отправляется при достижении размера или задержки. Новые потоки получают последнюю корректную политику, существующие используют закреплённую настройку. | [`download_shaping.go`](transport/internet/splithttp/download_shaping.go) |
+| Группировка записей H2/TLS | Отдельный экспериментальный переключатель оборачивает запись H2-клиента до передачи в TLS. Он меняет границы записей. Серверный download shaping регулируется отдельным файлом. | [`write_coalesce_env.go`](transport/internet/splithttp/write_coalesce_env.go), [`dialer.go`](transport/internet/splithttp/dialer.go) |
+
+В режиме packet-up сервер возвращает исходящие от клиента фрагменты в порядок, в котором их должен получить проксируемый поток:
+
+```mermaid
+flowchart LR
+  Post["POST с номером пакета"] --> Sequence{"Номер ожидаемый?"}
+  Sequence -->|Да| Read["Чтение потоком"]
+  Sequence -->|Есть пропуск| Heap["Ограниченная очередь перестановки"]
+  Heap -->|Пропуск закрыт| Read
+  Read --> Pool["Память возвращается в пул"]
+```
+
+### Hysteria2 и QUIC
+
+| Изменение | Как работает и зачем | Где смотреть |
+|---|---|---|
+| Серверное TCP-чтение Hysteria | Получатель берёт во владение прочитанный блок до 64 КиБ. До возврата блока в пул память принадлежит этому получателю. Так уходит одна полная копия, а короткие чтения сохраняют обычную обработку. | [буферы](common/buf/coalesce.go), [соединение Hysteria](transport/internet/hysteria/conn.go) |
+| Приём датаграмм | Серверный reader переиспользует scratch для разбора Hysteria UDP. Выданные payload, метаданные и ошибки проверяются отдельно. | [`proxy/hysteria/client.go`](proxy/hysteria/client.go), [тест UDP reader](proxy/hysteria/udp_reader_test.go) |
+| Простой и штатное закрытие | Сервер учитывает активность прикладных потоков и разделяет её с QUIC keepalive. При закрытии listener активные соединения получают штатное уведомление перед закрытием транспорта и UDP-сокета. | [таймер активности](transport/internet/hysteria/application_idle.go), [тест остановки](transport/internet/hysteria/listener_close_test.go) |
+| Число соединений пользователя | После авторизации ведётся список QUIC-соединений пользователя. По умолчанию лимит **64**. При превышении закрываются самые старые, чтобы новое переподключение могло пройти. | [`conn_limit.go`](transport/internet/hysteria/conn_limit.go) |
+| HTTP/3 и BBR | На обычном HTTP/3 ответе listener может включить BBR отдельно от авторизации Hysteria2. Явный Reno сохраняет приоритет. Авторизованный Hysteria2 продолжает использовать свою конфигурацию BBR или Brutal. | [`hub.go`](transport/internet/hysteria/hub.go), [тест HTTP/3](transport/internet/hysteria/masquerade_congestion_test.go) |
+| Первый серверный пакет | Параметр QUIC `serverInitialPacketSize` разрешает значение от **1200 до 1280 байт**. Ноль оставляет выбор QUIC по умолчанию. Значение проверяется до запуска listener. | [валидация FinalMask](infra/conf/transport_finalmask.go), [тест поля](infra/conf/transport_finalmask_quic_test.go) |
+| UDP OOB на границе FinalMask | Опциональный wrapper сохраняет доступ к управляющим данным сокета там, где он действительно поддерживается. Проверены обычные пути, границы буферов и обмен через настоящий `quic.Transport`. | [wrapper](transport/internet/finalmask/filter/packetconn_oob.go), [тест через QUIC](transport/internet/finalmask/filter/packetconn_quic_test.go) |
+| Владение буферами QUIC | Возврат буферов теперь покрывает отказы transport/connection до enqueue, прекращение расшифровки, отложенные 0-RTT, поздний пакет при закрытии, очереди управляющих ответов и Retry. Очереди закрываются и дочищаются с учётом конкурирующих reader/writer. | [`connection.go`](third_party/quic-go/connection.go), [`transport.go`](third_party/quic-go/transport.go), [`server.go`](third_party/quic-go/server.go), [`send_queue.go`](third_party/quic-go/send_queue.go) |
+| Linux UDP GRO RX и adaptive RX | GRO разбирает управляющие данные и выдаёт исходные датаграммы; сокет должен уже поддерживать включённый `UDP_GRO`. Adaptive RX меняет ширину пакетного чтения по наблюдаемой загрузке. Оба режима по умолчанию выключены. | [GRO](third_party/quic-go/sys_conn_gro_linux.go), [пакетный RX](third_party/quic-go/sys_conn_oob.go) |
+
+### VLESS, Freedom, TLS и общие примитивы
+
+| Изменение | Как работает и зачем | Где смотреть |
+|---|---|---|
+| Стартовый буфер VLESS | Первый буфер берётся из пула. Ранний выход освобождает его, пока владение осталось у VLESS. Встроенный Dispatcher помечает известный отказ до передачи буфера, включая отказ нового соединения по тарифной политике. | [VLESS inbound](proxy/vless/inbound/inbound.go), [граница владения](app/dispatcher/handoff_error.go) |
+| Таймер чтения | Ожидание с таймаутом использует останавливаемый таймер. При досрочном результате таймер прекращается. Проверены поздний результат уже начатого чтения, EOF и учёт байтов. | [`common/buf/io.go`](common/buf/io.go), [тест возобновления](common/buf/timeout_wrapper_test.go) |
+| Лимит незавершённых исходящих подключений | Freedom учитывает запросы в процессе подключения отдельно на пользователя, а для входов без пользователя может использовать адрес клиента. Базовый лимит — **128 одновременных dial**. Слот возвращается после попытки, установленные потоки продолжаются. | [`dial_limit.go`](proxy/freedom/dial_limit.go) |
+| Выбор и обновление TLS-сертификатов | Выбор сохраняет порядок настроенных сертификатов, точное и допустимое wildcard-совпадение SNI, fallback и `rejectUnknownSNI`. Wildcard сравнивается по суффиксу. При обновлении публикуется новый объект, уже начатое рукопожатие держит прежний. | [`tls/config.go`](transport/internet/tls/config.go), [тест порядка](transport/internet/tls/certificate_order_internal_test.go), [тест обновления](transport/internet/tls/config_reload_test.go) |
+| Проверки DNS и ECH | DNS-over-QUIC и ECH в тестах подтверждаются локальными целями. Сравнение наборов DNS-ответов учитывает, что порядок может различаться. Отдельные проверки покрывают локальную DNS-цель и порядок элементов ответа. | [DoQ](app/dns/nameserver_quic_test.go), [DoH](app/dns/nameserver_doh_test.go), [ECH](transport/internet/tls/ech_test.go) |
+| Версия и диагностика | Суффикс DropConnect виден в `xray version`, а протокольный `Version()` остаётся версией Xray. Профилирование встраивается отдельным тегом `benchprof`. При штатной остановке слушателей завершаются журналы квот и состояние приоритетов. | [версия ядра](core/core.go), [сборка профиля](main/zz_benchprof.go), [остановка](main/run.go) |
+
+## Квоты, тарифы и маршруты
+
+### Учёт белых списков и приоритеты
+
+| Задача | Реализация DropConnect |
+|---|---|
+| Квота WL | `app/wlquota` учитывает upload и download авторизованного пользователя на выбранных WL-входах. События с `boot` и `seq` пишутся в `usage.jsonl`. После выбора маршрута решается, списывать ли трафик. Служебные правила проверки и диагностики освобождены от списания. |
+| Исчерпание квоты | Sidecar рассчитывает лимиты и обновляет `policy.json`. Ядро ограничивает затронутого пользователя на WL-входе. Устаревшая политика перестаёт применяться, а защищённый журнал продолжает связывать байты с пользователем и направлением. |
+| Бесплатный класс WL с ограничением полосы | Явно выбранные TF-входы используют общий на пользователя пейсинг. Базовая скорость класса — **1 250 000 байт/с, или 10 Мбит/с**. Эти входы работают вне расчёта объёмной квоты. |
+| Приоритеты под нагрузкой | `app/userprio` измеряет спрос пользователей, определяет перегрузку с гистерезисом и делит доступную полосу по весам из секции `prio`. Неиспользованная доля переходит другим, для низкого веса сохраняется минимальная полоса. Политика может исключать служебные аккаунты и ограничивать приём новых соединений. |
+| Квота вместе с приоритетом | Dispatcher оборачивает путь трафика счётчиками и применяет политику на выбранном выходе. При активном учёте обход счётчиков через splice отключается на затронутых путях. Сквозные сценарии проверяют и точные байты, и действие политики. |
+
+Исходники — [WL](app/wlquota/) · [приоритеты](app/userprio/) · [Dispatcher](app/dispatcher/default.go) · [сквозная проверка WL](testing/scenarios/wlquota_test.go).
+
+### Egress и наблюдаемость
+
+| Задача | Реализация DropConnect |
+|---|---|
+| Правила исходящего трафика | Egress guard загружает согласованный снимок политики с geodata, проверяет домен и конечное назначение, а Freedom использует уже проверенную цель. Кэш решений UDP связан с поколением политики. При обновлении только целиком проверенный снимок заменяет ранее действовавший. |
+| Исключения и специальные выходы | Локальные служебные DNS/blackhole-обработчики проходят по отдельному пути. Специализированный onion-выход имеет узкую проверку допуска, формата v3, TCP и имени. Блокировки штатного прямого выхода учитываются в агрегатных счётчиках. |
+| Быстрый учёт на пользователя | Кэш привязан к уже зарегистрированным счётчикам и проверяет текущую политику направлений. Удалённые счётчики и изменение настроек не должны приводить к обновлению старой записи. |
+| Байты по выходам | `QueryStats` с точным шаблоном `routebytes>>>` отдаёт накопительные суммы по отслеживаемым выходам. Обычный сброс статистики сохраняет эти суммы. |
+| Активность по странам | `routeonline>>>` показывает уникальные активные учётки для отслеживаемых выходов. Ссылочный учёт покрывает несколько потоков одной учётки и закрытие Mux-сессий. |
+| Прямой вход или мост | `nodepresence>>>` показывает группы `direct`, `bridge` и `unknown`, а также готовность классификатора. Для Hysteria используется сокетный peer. Для XHTTP метка принимается только от локального доверенного прокси с проверкой подлинности. |
+
+Исходники — [egress](app/dispatcher/egress.go) · [политика](common/egresspolicy/) · [статистика](app/stats/) · [классификация маршрута](common/routepresence/) · [StatsService](app/stats/command/command.go).
+
+### Настройки и значения по умолчанию
+
+| Настройка | Поведение и значение |
+|---|---|
+| `XRAY_WL_STATE_DIR`, `XRAY_WL_INBOUND_RE`, `XRAY_WL_FREE_RULES` | Включение журнала WL, выбор входов и служебных правил. Без каталога состояния WL выключен. |
+| `XRAY_WL_TF_INBOUND_RE`, `XRAY_WL_TF_RATE_BPS` | Включение бесплатного класса WL и скорость в байтах/с. Для заданного класса без ставки действует **10 Мбит/с**. |
+| `XRAY_PRIO_STATE_DIR` | Каталог политики приоритетов. Если каталог не указан, используется `XRAY_WL_STATE_DIR`. При наличии каталога и отсутствии политики ядро измеряет спрос без ограничения. |
+| `XRAY_EGRESS_POLICY_DIR`, `XRAY_EGRESS_STATUS_FILE` | Источник набора egress-правил и необязательный файл статуса. |
+| `XRAY_FREEDOM_MAXPENDINGDIALS`, `XRAY_HY_MAXCONNSPERUSER` | **128** незавершённых dial и **64** QUIC-соединения на пользователя по умолчанию. Значение `0` снимает соответствующий лимит. |
+| `XRAY_XHTTP_H2_STREAMWINDOW`, `XRAY_XHTTP_H2_CONNWINDOW` | Приёмные окна H2 в байтах, **8 и 16 МиБ** по умолчанию. |
+| `XRAY_XHTTP_SHAPING_POLICY` | Файл политики выдачи отдельных XHTTP listener. Размер порции **16–256 КиБ**, задержка **1–25 мс**. Пустая карта listener оставляет обычную выдачу. |
+| `XRAY_XHTTP_WRITE_COALESCE` | Клиентская группировка H2/TLS в формате `байты,миллисекунды`. Без значения выключена. |
+| `XRAY_H3_MASQUERADE_BBR=1` | BBR для обычного HTTP/3 ответа на Hysteria listener. Без переключателя используется обычный путь QUIC. |
+| `XRAY_XHTTP_PACKETUP_INLINE_PREFIX`, `XRAY_FINALMASK_FILTER_UDPOOB` | Два раздельных эксперимента Xray. По умолчанию выключены. |
+| `QUIC_GO_ENABLE_ADAPTIVE_UDP_RX_BATCH`, `QUIC_GO_ENABLE_UDP_GRO_RX` | Два раздельных эксперимента Linux UDP RX. По умолчанию выключены. |
+
+Пример политики выдачи для условного listener на порту 8443. Значения задаются на сервере.
+
+```json
+{"schema":1,"listeners":{"8443":{"chunkBytes":65536,"maxDelayMs":2}}}
+```
+
+## Результаты измерений
+
+| Что измерили | До → после | Граница вывода |
+|---|---|---|
+| XHTTP, переупорядочивание 65 пакетов × 8 КиБ | **140 → 12 аллокаций/операцию**, **22 728 → 14 536 Б/операцию** | В упорядоченном контроле осталось **5 аллокаций/операцию**. Это тест очереди. |
+| XHTTP, header + cookie + тело 64 КиБ | **81 793 → 8 056 Б/операцию**, **53 → 52 аллокации** | Один путь обработчика, сравнение выключенного и включённого inline prefix. По умолчанию выключен. |
+| Hysteria TCP, владение пакетом 64 КиБ | **17 → 2 аллокации/операцию** | Синтетическая операция чтения. Сквозной эффект оценивается отдельно. |
+| Xray + QUIC V3, upload Hysteria2 | **4,215 → 4,215 Мбит/с**, **28,16 → 29,44 CPU-с/ГиБ**, **51,907 → 75,841 мс p99** | Разведочное сравнение на синтетическом канале. A/A не прошёл контроль стабильности. Выигрыш и регрессия не установлены. |
+| V3, функциональный пилот VLESS/XHTTP TLS H2 | **4 из 4** пользователей, **2 142 208 Б** на сборку с совпадением SHA и завершением передачи | Точечная проверка совместимости. |
+| Проверки интеграционного исходника и публичного переноса | **14** пакетов опубликованного Xray прошли race-проверки. В интеграционном стенде отдельно прошли два пакета QUIC и VLESS egress-сценарий. Собран Linux amd64. | Это проверка конкретной интеграции. Результаты V3 относятся к более ранней паре бинарников. |
+
+![График измерений Hysteria2 для пяти запусков. Отдельно показаны полезная скорость, CPU, RTT и RSS](docs/media/hysteria-v3.png)
+
+В первом сравнении V3 оба сервера приняли по 8 МиБ с одинаковым SHA и завершили по 40 из 40 коротких запросов без таймаутов. Разброс p95 между двумя запусками одной сборки составил **42,53%**. В повторе он сократился до **0,870%**, но CPU PSI второй базы оказался **1,064%** при пороге **1%**. Повтор кандидата остановлен по заранее заданному критерию допуска. Профиль проверял upload и не измерял ёмкость сервера.
+
+В более раннем суточном стенде четыре сборки успешно прошли активное эхо, новые подключения, bulk и UDP. При этом **797** попыток использовать старый idle-сокет дали ошибку. Отдельная свежая сессия того же маршрута сработала в каждом таком цикле. Сценарий на **1 000** учёток V3 дошёл до проверки конфигураций, живой запуск остановился на допуске стенда. Для **2 000–4 000** результатов нет.
+
+**Как читать цифры.** Исходные тесты v26.9.30, A/A на stage36 и новая V3-серия имеют разные бинарники и условия. В полном отчёте приведены базовые линии, направление передачи, выборка, A/A-контроль, проверка байтов и ограничения каждого результата. [Таблицы, отрицательные результаты и контрольные суммы](docs/MEASUREMENTS.md)
+
+## Сравнение с форками
+
+Сравнение закреплено на ревизиях, считанных 5 декабря 2026 года. Оно показывает назначение и отличия исходников. Таблица производительности имеет смысл только после запуска сопоставимого стенда с теми же клиентами, конфигами и нагрузкой.
+
+| Проект и ревизия | Что видно в публичных исходниках | Пересечение с DropConnect |
+|---|---|---|
+| [XTLS/Xray-core · `676eaf66f8f0`](https://github.com/XTLS/Xray-core/tree/676eaf66f8f05d4d558ee7a74b4736623d3feeb9) | Базовая реализация транспорта, протоколов, TLS и StatsService. Дерево этой ревизии совпадает с исходным импортом корня репозитория. | Точка отсчёта для всех 103 изменений файлов Xray в этом README. |
+| [GFW-knocker/Xray-core · `ddc03ea3912b`](https://github.com/GFW-knocker/Xray-core/tree/ddc03ea3912b6a779dc4beb48ec31af34346ca8f) | Вариант ядра для MahsaNG, со своим модульным путём и изменениями transport, FinalMask и исходящих протоколов. | Пересечение по транспорту и FinalMask. У DropConnect свои серверные квоты, учёт маршрутов и сравнения штатных клиентов. |
+| [Jolymmiles/Xray-core · `e4b6136b6468`](https://github.com/Jolymmiles/Xray-core/tree/e4b6136b6468aafe8d48baa8b22319502b50f4b5) | В выпуске форка задокументированы `h2Flow` и настройки окон, ограничения потоков и отдельные исправления жизненного цикла listener. В исходниках есть собственная линия изменений REALITY. | Ближайшее пересечение по управлению H2 и устойчивости listener. DropConnect использует свои окна, лимиты, очереди и серверный учёт. [Выпуски Jolymmiles](https://github.com/Jolymmiles/Xray-core/releases) |
+| [Medium1992/Xray-core-fork · `c43329000d71`](https://github.com/Medium1992/Xray-core-fork/tree/c43329000d7117ccbcd5112d60dd622144a93bcc) | В описаниях релизов перечислены переносы изменений Xray и uTLS из линии Jolymmiles. | Сравнивается как отдельный порт. Его наблюдения нельзя автоматически переносить ни на Jolymmiles, ни на DropConnect. [Выпуски](https://github.com/Medium1992/Xray-core-fork/releases) |
+| [patterniha/Xray-core · `15494e07126f`](https://github.com/patterniha/Xray-core/tree/15494e07126ff81ca9fbd898aabfeabb9690aa4e) | В ветке видны изменения срока рукопожатия VLESS, обработки неполной TLS-записи, HTTPUpgrade и параметров сокета. | Пересечение по обработке ошибок и тайм-аутов. Наши изменения стартового буфера VLESS и очистки XHTTP проходят свои тесты владения и квот. |
+| [MakostaDev/UwURay · `927d3d34dadb`](https://github.com/MakostaDev/UwURay/tree/927d3d34dadb45bb9a10912dc9172851f676fc57) | Изменения HTTP/BitTorrent sniffing, источник geodata и отдельное поле политики REALITY. | Оба ядра интегрируются с Remnanode. DropConnect расширяет серверный учёт, egress и работу XHTTP/QUIC. |
+| [Amnezia Xray · `cb4718de3622`](https://github.com/amnezia-vpn/amnezia-xray-core/tree/cb4718de3622ac0f81e97d54b3e4eb07a419d499) | Интеграция AmneziaWG, маркировка сокетов для пользователя VLESS и сохранение метки через FinalMask. | Пересечение по классификации на границе ядра и сети. У DropConnect отдельная модель egress, онлайн-учёта и квот. |
+| [MrFaDeveloper/Xray-core · `7ecd59c7e030`](https://github.com/MrFaDeveloper/Xray-core/tree/7ecd59c7e0303e977b97ee70dadf97a817e653fe) | Публичная история серверного ядра DropConnect. Код размещён привычным для Xray деревом с сохранением upstream-родословной. | Обновлённая публичная линия переносит проверенные исходники Xray и содержит закреплённый QUIC для самостоятельной сборки. |
+| [HyNetworks/quic-go · `184d081eef3e`](https://github.com/HyNetworks/quic-go/commit/184d081eef3e9edd5cb7c0ddf2460c91f2e6adb1) | Модификация `quic-go` для Hysteria с модулем `github.com/apernet/quic-go`. Публичный репозиторий проекта перенаправляется в HyNetworks. | Прямой исходник нашей зависимости. DropConnect добавил исправления владения пакетами, adaptive RX и опциональный GRO. |
+
+Для статистики различий по истории форков и ссылок на отдельные изменения см. [срез внешних исходников](docs/SOURCE-INDEX.md#срез-внешних-исходников).
+
+## Сборка и проверки
+
+Требуется Go **1.27**. Интеграционный Linux amd64 ELF проверен сборкой Go **1.27.1** с `CGO_ENABLED=0` и `GOAMD64=v1`. Go использует [локальную замену модуля QUIC](go.mod), поэтому обычная сборка из GitLab закреплена за исходным деревом зависимости.
 
 ```bash
-CGO_ENABLED=0 go build -o xray -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -v ./main
+GOWORK=off go build -mod=readonly -o /tmp/dropconnect-xray ./main
+/tmp/dropconnect-xray version
 ```
 
-### Reproducible Releases
-
-Make sure that you are using the same Go version, and remember to set the git commit id (7 bytes):
+Из корня репозитория:
 
 ```bash
-CGO_ENABLED=0 go build -o xray -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid=" -v ./main
+GOWORK=off go test -race ./app/dispatcher ./app/stats ./app/wlquota ./app/userprio \
+  ./common/buf ./common/routepresence ./common/egresspolicy ./infra/conf \
+  ./proxy/hysteria ./proxy/vless/inbound ./transport/internet/splithttp \
+  ./transport/internet/hysteria ./transport/internet/tls ./transport/internet/finalmask/filter
+GOWORK=off go test -race ./testing/scenarios -run 'Test.*Egress|TestWLQuota|TestUserPrio'
+(cd third_party/quic-go && GOWORK=off go test -race . ./http3)
 ```
 
-For Android:
+### Совместимость и область публикации
 
-```bash
-GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC=/path/to/aarch64-linux-android24-clang go build -o xray -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid= -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" -v ./main
-GOOS=android GOARCH=amd64 CGO_ENABLED=1 CC=/path/to/x86_64-linux-android24-clang go build -o xray -trimpath -buildvcs=false -gcflags="all=-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid= -checklinkname=0 -extldflags=-Wl,--pack-dyn-relocs=android" -v ./main
-```
+Сборка сохраняет штатные режимы XHTTP и Hysteria2. Для проверки конкретных правок запускайте тесты в `testing/scenarios/` и целевые пакеты транспорта. Для сравнения скорости используйте одинаковые клиент, конфигурацию, объём данных и повторы A/A, затем A/B с проверкой полезных байтов. Числа и точные условия предшествующих стендов приведены в [приложении с измерениями](docs/MEASUREMENTS.md).
 
-If you are compiling a 32-bit MIPS/MIPSLE target, use this command instead:
+В публичной версии есть исходники ядра, встроенный QUIC, примеры upstream и тесты. Сценарии доставки, рабочие адреса и закрытая конфигурация остаются за пределами опубликованного дерева. Для примеров, которые зависят от окружения, применены нейтральные тестовые правила. Архивы прежних экспериментальных веток описаны в [указателе истории](docs/SOURCE-INDEX.md).
 
-```bash
-CGO_ENABLED=0 go build -o xray -trimpath -buildvcs=false -gcflags="-l=4" -ldflags="-X github.com/xtls/xray-core/core.build=REPLACE -s -w -buildid=" -v ./main
-```
+**Для ревью** — [пофайловое сравнение с upstream и история всех проектных коммитов](docs/SOURCE-INDEX.md).
 
-## Stargazers over time
+**Для проверки заявлений** — [результаты и ограничения измерений](docs/MEASUREMENTS.md).
 
-[![Stargazers over time](https://starchart.cc/XTLS/Xray-core.svg)](https://starchart.cc/XTLS/Xray-core)
+**Для лицензий** — [MPL-2.0 Xray](LICENSE), [лицензия встроенного QUIC](third_party/quic-go/LICENSE).
