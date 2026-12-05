@@ -1,13 +1,13 @@
 stateDiagram-v2
-  direction TB
-  state "Буфер у отправителя" as Producer
-  state "Буфер принят очередью" as Accepted
-  state "Чтение потоком" as Read
-  state "Память возвращена" as Released
-  [*] --> Producer
-  Producer --> Accepted: Постановка успешна
-  Producer --> Released: Отказ до принятия
-  Accepted --> Read: Номер доступен
-  Accepted --> Released: Очередь закрыта
-  Read --> Released: Чтение завершено
-  Released --> [*]
+  direction LR
+  state "Буфер у отправителя" as P
+  state "Буфер в очереди" as Q
+  state "Поток читает" as R
+  state "Возврат памяти" as F
+  [*] --> P
+  P --> Q: Принят
+  P --> F: Отказ
+  Q --> R: Номер доступен
+  Q --> F: Закрытие
+  R --> F: Конец
+  F --> [*]

@@ -1,12 +1,17 @@
-flowchart TD
-  A["Данные клиента"] --> P{"Транспорт"}
-  P -->|XHTTP| H["Сессия HTTP и порядок POST"]
-  P -->|Hysteria2| Q["QUIC-поток или датаграмма"]
-  P -->|VLESS| V["Проверка пользователя и запрос маршрута"]
-  H --> D["Диспетчер Xray"]
+---
+config:
+  flowchart:
+    rankSpacing: 30
+    nodeSpacing: 26
+    padding: 9
+---
+flowchart LR
+  A["Данные<br/>клиента"] --> H["XHTTP"]
+  A --> Q["Hysteria2"]
+  A --> V["VLESS"]
+  H --> D["Диспетчер<br/>Xray"]
   Q --> D
   V --> D
-  D --> T["Квоты, учёт, приоритеты"]
-  T --> R["Маршрут и политика egress"]
-  R --> E["Разрешённый выход"]
+  D --> T["Квоты, учёт<br/>и приоритеты"]
+  T --> R["Маршрут<br/>и egress"]
   class D,R codexAccent
