@@ -59,6 +59,7 @@ type httpSession struct {
 	// after the client connects, this becomes "done" and the session lives as
 	// long as the GET request.
 	isFullyConnected *done.Instance
+	expiry           *time.Timer
 }
 
 func (h *requestHandler) upsertSession(sessionId string) *httpSession {
@@ -82,17 +83,19 @@ func (h *requestHandler) upsertSession(sessionId string) *httpSession {
 		isFullyConnected: done.New(),
 	}
 
-	h.sessions.Store(sessionId, s)
-
 	// Reap the session if the client never opens the download request.
 	// A runtime timer instead of two parked goroutines per session keeps
 	// short-lived connections cheap.
-	time.AfterFunc(30*time.Second, func() {
-		if !s.isFullyConnected.Done() {
-			h.sessions.Delete(sessionId)
+	s.expiry = time.AfterFunc(30*time.Second, func() {
+		// Creation publishes the session and its timer under the same lock.
+		h.sessionMu.Lock()
+		expired := !s.isFullyConnected.Done() && h.sessions.CompareAndDelete(sessionId, s)
+		h.sessionMu.Unlock()
+		if expired {
 			s.uploadQueue.Close()
 		}
 	})
+	h.sessions.Store(sessionId, s)
 
 	return s
 }
@@ -421,7 +424,8 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 			// after GET is done, the connection is finished. disable automatic
 			// session reaping, and handle it in defer
 			currentSession.isFullyConnected.Close()
-			defer h.sessions.Delete(sessionId)
+			currentSession.expiry.Stop()
+			defer h.sessions.CompareAndDelete(sessionId, currentSession)
 		}
 
 		// magic header instructs nginx + apache to not buffer response body
@@ -798,6 +802,7 @@ var (
 
 func h2ServerConfig() *http.HTTP2Config {
 	return &http.HTTP2Config{
+		MaxConcurrentStreams:          8,
 		MaxReceiveBufferPerStream:     h2StreamWindow,
 		MaxReceiveBufferPerConnection: max(h2ConnWindow, h2StreamWindow),
 	}

@@ -14,9 +14,9 @@ import (
 
 // Tor resolves v3 service identifiers itself. Only the dedicated onion-only
 // SOCKS listener is allowed to receive a name instead of a checked public IP.
-func (g *egressGuard) evaluate(in *session.Inbound, out, name string, dest net.Destination, lookup egresspolicy.Lookup) (net.Destination, egresspolicy.Decision, error) {
+func (s *egressSnapshot) evaluate(in *session.Inbound, out, name string, dest net.Destination, lookup egresspolicy.Lookup) (net.Destination, egresspolicy.Decision, error) {
 	if out != "TOR_ONION_EGRESS" {
-		return g.policy.Evaluate(name, dest, lookup)
+		return s.policy.Evaluate(name, dest, lookup)
 	}
 	if in == nil || in.User == nil || in.Name != "vless" || in.VlessRoute != 60001 ||
 		(in.Tag != "ONION_VLESS_PRIMARY" && in.Tag != "ONION_VLESS_SECONDARY") ||
@@ -28,7 +28,7 @@ func (g *egressGuard) evaluate(in *session.Inbound, out, name string, dest net.D
 		return net.Destination{}, egresspolicy.Block, fmt.Errorf("invalid onion service destination")
 	}
 	dest.Address = net.DomainAddress(host)
-	return dest, g.policy.Match(host, nil), nil
+	return dest, s.policy.Match(host, nil), nil
 }
 
 func validOnionService(host string) bool {

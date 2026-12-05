@@ -191,9 +191,11 @@ type Listener struct {
 	quicParams  *internet.QuicParams
 	addConn     internet.ConnHandler
 
-	pktConn  net.PacketConn
-	tr       *quic.Transport
-	listener *quic.Listener
+	pktConn    net.PacketConn
+	tr         *quic.Transport
+	listener   *quic.Listener
+	acceptDone chan struct{}
+	active     sync.Map // *quic.Conn -> struct{}
 
 	limiter *userConnLimiter
 	masqBBR bool
@@ -218,6 +220,7 @@ func (l *Listener) newHTTPHandler(conn *quic.Conn) *httpHandler {
 }
 
 func (l *Listener) handleClient(conn *quic.Conn) {
+	defer l.active.Delete(conn)
 	handler := l.newHTTPHandler(conn)
 	handler.idle = newApplicationIdle(conn.Config().MaxIdleTimeout, func() {
 		_ = conn.CloseWithError(closeErrCodeOK, "idle")
@@ -237,6 +240,7 @@ func (l *Listener) handleClient(conn *quic.Conn) {
 }
 
 func (l *Listener) keepAccepting() {
+	defer close(l.acceptDone)
 	for {
 		conn, err := l.listener.Accept(context.Background())
 		if err != nil {
@@ -245,6 +249,7 @@ func (l *Listener) keepAccepting() {
 			}
 			break
 		}
+		l.active.Store(conn, struct{}{})
 		go l.handleClient(conn)
 	}
 }
@@ -254,7 +259,15 @@ func (l *Listener) Addr() net.Addr {
 }
 
 func (l *Listener) Close() error {
-	return errors.Combine(l.listener.Close(), l.tr.Close(), l.pktConn.Close())
+	err := l.listener.Close()
+	<-l.acceptDone
+	// Transport.Close discards connections without notifying the peer.
+	// Flush CONNECTION_CLOSE while the shared UDP socket is still usable.
+	l.active.Range(func(key, _ any) bool {
+		_ = key.(*quic.Conn).CloseWithError(closeErrCodeOK, "")
+		return true
+	})
+	return errors.Combine(err, l.tr.Close(), l.pktConn.Close())
 }
 
 func Listen(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, handler internet.ConnHandler) (internet.Listener, error) {
@@ -418,9 +431,10 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 		quicParams:  quicParams,
 		addConn:     handler,
 
-		pktConn:  pktConn,
-		tr:       tr,
-		listener: listener,
+		pktConn:    pktConn,
+		tr:         tr,
+		listener:   listener,
+		acceptDone: make(chan struct{}),
 
 		limiter: newUserConnLimiter(maxConnsPerUser),
 		masqBBR: masqueradeBBREnabled(),

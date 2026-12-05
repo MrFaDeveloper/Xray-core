@@ -676,7 +676,8 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 		original := ob.Target
 		name := routingLink.GetTargetDomain()
 		email := session.InboundFromContext(ctx).User.Email
-		checked, decision, err := d.egress.evaluate(session.InboundFromContext(ctx), handler.Tag(), name, original, d.egressLookup)
+		snapshot := d.egress.current.Load()
+		checked, decision, err := snapshot.evaluate(session.InboundFromContext(ctx), handler.Tag(), name, original, d.egressLookup)
 		if err != nil || decision == egresspolicy.Block || decision == egresspolicy.Direct {
 			if err != nil {
 				d.egress.lookupErrors.Add(1)
@@ -690,7 +691,7 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 		d.egress.allowed.Add(1)
 		ob.Target = checked
 		if original.Network == net.Network_UDP {
-			link.Reader = d.egress.wrapPackets(link.Reader, original, checked, d.egressLookup, email)
+			link.Reader = d.egress.wrapPackets(link.Reader, original, checked, d.egressLookup, email, name, snapshot.generation)
 		}
 	}
 
