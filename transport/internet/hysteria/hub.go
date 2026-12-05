@@ -363,6 +363,7 @@ func Listen(ctx context.Context, address net.Address, port net.Port, streamSetti
 	}
 
 	quicConfig := &quic.Config{
+		InitialPacketSize:              uint16(quicParams.ServerInitialPacketSize),
 		InitialStreamReceiveWindow:     quicParams.InitStreamReceiveWindow,
 		MaxStreamReceiveWindow:         quicParams.MaxStreamReceiveWindow,
 		InitialConnectionReceiveWindow: quicParams.InitConnReceiveWindow,
