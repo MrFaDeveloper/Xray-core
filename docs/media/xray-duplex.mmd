@@ -1,0 +1,13 @@
+sequenceDiagram
+  autonumber
+  participant C as Клиент XHTTP
+  participant S as Вход Xray
+  participant O as Целевой сервис
+  C->>S: Начало upload
+  S->>O: Первые данные
+  O-->>S: Ответ до EOF upload
+  S-->>C: Начало download
+  C->>S: Остаток upload
+  S->>O: Дочитывание тела
+  O-->>S: Остаток ответа
+  S-->>C: Завершение download
