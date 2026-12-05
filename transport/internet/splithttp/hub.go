@@ -54,12 +54,32 @@ type httpSession struct {
 	uploadQueue      *uploadQueue
 	routes           routeState
 	handshakeExpired atomic.Bool
-	// for as long as the GET request is not opened by the client, this will be
-	// open ("undone"), and the session may be expired within a certain TTL.
-	// after the client connects, this becomes "done" and the session lives as
-	// long as the GET request.
-	isFullyConnected *done.Instance
-	expiry           *time.Timer
+	state            atomic.Uint32
+	reapTimer        *time.Timer
+}
+
+const (
+	sessionAwaitingDownload uint32 = iota
+	sessionDownloading
+	sessionExpired
+)
+
+func (s *httpSession) startDownload() bool {
+	if s.state.CompareAndSwap(sessionAwaitingDownload, sessionDownloading) {
+		s.reapTimer.Stop()
+		return true
+	}
+	return s.state.Load() == sessionDownloading
+}
+
+func (h *requestHandler) expireSession(id string, session *httpSession) {
+	if !session.state.CompareAndSwap(sessionAwaitingDownload, sessionExpired) {
+		return
+	}
+	h.sessionMu.Lock()
+	h.sessions.CompareAndDelete(id, session)
+	h.sessionMu.Unlock()
+	session.uploadQueue.Close()
 }
 
 func (h *requestHandler) upsertSession(sessionId string) *httpSession {
@@ -79,21 +99,12 @@ func (h *requestHandler) upsertSession(sessionId string) *httpSession {
 	}
 
 	s := &httpSession{
-		uploadQueue:      NewUploadQueue(h.ln.config.GetNormalizedScMaxBufferedPosts()),
-		isFullyConnected: done.New(),
+		uploadQueue: NewUploadQueue(h.ln.config.GetNormalizedScMaxBufferedPosts()),
 	}
-
-	// Reap the session if the client never opens the download request.
-	// A runtime timer instead of two parked goroutines per session keeps
-	// short-lived connections cheap.
-	s.expiry = time.AfterFunc(30*time.Second, func() {
-		// Creation publishes the session and its timer under the same lock.
-		h.sessionMu.Lock()
-		expired := !s.isFullyConnected.Done() && h.sessions.CompareAndDelete(sessionId, s)
-		h.sessionMu.Unlock()
-		if expired {
-			s.uploadQueue.Close()
-		}
+	// Only incomplete sessions need a timer. Publish the session after
+	// setting the timer so the download can stop it immediately.
+	s.reapTimer = time.AfterFunc(30*time.Second, func() {
+		h.expireSession(sessionId, s)
 	})
 	h.sessions.Store(sessionId, s)
 
@@ -421,10 +432,10 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 		writer.WriteHeader(http.StatusOK)
 	} else if request.Method == "GET" || sessionId == "" { // stream-down, stream-one
 		if sessionId != "" {
-			// after GET is done, the connection is finished. disable automatic
-			// session reaping, and handle it in defer
-			currentSession.isFullyConnected.Close()
-			currentSession.expiry.Stop()
+			if !currentSession.startDownload() {
+				writer.WriteHeader(http.StatusGone)
+				return
+			}
 			defer h.sessions.CompareAndDelete(sessionId, currentSession)
 		}
 
