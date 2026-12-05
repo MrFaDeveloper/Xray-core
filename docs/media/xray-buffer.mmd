@@ -1,0 +1,13 @@
+stateDiagram-v2
+  direction TB
+  state "Буфер у отправителя" as Producer
+  state "Буфер принят очередью" as Accepted
+  state "Чтение потоком" as Read
+  state "Память возвращена" as Released
+  [*] --> Producer
+  Producer --> Accepted: Постановка успешна
+  Producer --> Released: Отказ до принятия
+  Accepted --> Read: Номер доступен
+  Accepted --> Released: Очередь закрыта
+  Read --> Released: Чтение завершено
+  Released --> [*]
